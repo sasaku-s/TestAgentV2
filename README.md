@@ -1,0 +1,111 @@
+# TestAgent V2
+
+独立的本机 Python 项目。原 TestAgent 的五类功能迁入 modules，通用循环采用 AgentCore 源码的独立副本。没有运行时路径依赖。保留原作者 sasaku-s 的 MIT 许可，详见 LICENSE。
+
+## 启动
+
+1. 仅在没有 .env 时复制 .env.example 为 .env，填写 LLM_API_KEY、LLM_BASE_URL、LLM_MODEL。可选 FAST_LLM_MODEL。模型需支持 OpenAI 兼容 Chat Completions 流式工具调用及 finish_reason。请确认模型地址与密钥属于同一服务商。
+2. 双击 TestAgentV2.exe。命令行可执行下方第一行。首次运行已安装好独立虚拟环境。
+3. 打开侧栏的资料库上传文件，或把文件放入 docs 并点击同步资料。终端使用 /sync。用户可以直接聊天，不需要输入业务命令。
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 main.py
+.\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -t . -v
+```
+
+迁移机器时建议使用 Python 3.12 重新创建虚拟环境并安装 requirements.lock 中的 Windows 验证版本。不要将 .env 和 data 随代码分发。
+
+## 功能开关
+
+修改 modules.yaml 中的 enabled 并重启。设置为 modules: {} 可运行纯聊天。禁用的包不会被注册中心导入。暂停中的审批应先处理完再调整配置。
+
+| 模块 | 工具数 | 行为 |
+|---|---:|---|
+| knowledge | 1 | Markdown、TXT、PDF、Word 检索，结合 BM25 和向量召回。结果较弱时结合最近对话和原检索词尝试补搜 |
+| memory | 3 | 用户级长期记忆、召回与冲突处理。清空须在界面或终端确认 |
+| database | 3 | CSV、Excel 和配置的外部数据源。列出表、描述结构、只读 SQL 查询 |
+| web | 2 | 模块默认加载，网络工具默认隐藏。侧栏限时授权或在终端执行 /web on 15、/web off，执行前再次核验 |
+| export | 1 | 生成 Markdown、Word、PDF，侧栏下载，终端用 /files 查看 |
+
+知识库和数据库同时开启时先同步表格，再通过可选服务索引表结构。关闭数据库时，已索引的资料需重新同步以移除旧表结构。关闭模块不会删除其持久化数据或历史对话。
+
+新安装默认使用 CPU 版 ONNX。缺少模型时运行 python install_models.py 下载 BAAI 模型的量化版本 [bge-small-zh-v1.5](https://huggingface.co/Xenova/bge-small-zh-v1.5) 和 [bge-reranker-base](https://huggingface.co/Xenova/bge-reranker-base)。启动时不会自动下载。保留已有 .env 的选择。api 模式会把待向量化的文档、查询、记忆或待排序片段发给相应服务。local 模式另装 requirements-local.txt。轻量模式可选 hash 和 none。
+
+## 桌面端管理与诊断
+
+- 在模型设置中修改服务和模型。密钥留空沿用原值，换服务地址时请填写对应密钥。保存后重启。切换向量模型会建立独立索引，首次同步可能较慢。
+- 启动后后台增量同步，先处理表格再索引资料。知识库支持检索测试、查看分块和重建索引。删除共享上传文件会影响所有用户。
+- 长期记忆按用户隔离，可新增、修改、停用或删除。带来源的记录可回看对话，旧记录可能没有来源。
+- 对话中可展开工具执行过程。用量按主对话模型本轮调用累计，未含摘要、向量和重排等辅助请求。缓存统计取决于服务商返回值。
+- 各模块在 modules/<模块名>/prompt.txt 维护提示词。注册时只加载启用模块。工具调度见 agent_core/execution.py，管理接口见 management.py，索引调度见 shared/sync.py。
+- 本地推理验收运行 python tests/neural_smoke.py，使用独立临时资料。
+
+数据默认写入 data/default。可在 workspace.yaml 设置 docs_dirs 和 storage.storage_dir。也可用 V2_WORKSPACE_CONFIG、V2_STORAGE_DIR、V2_KNOWLEDGE_BASE_DIR、V2_CHROMA_DIR、V2_DUCKDB_PATH 覆盖路径。请勿指向旧项目真实库。切换用户仅用于本机分组，不提供登录鉴权。工作区资料、上传目录和数据表共享，聊天、用户记忆、联网时限和导出文件按身份区分。网页只监听本机。联网开关只控制网页工具，模型 API 仍需网络。
+
+## 新增模块
+
+创建 modules/example/__init__.py 和 modules/example/module.py，在后者编写以下内容。
+
+```python
+from agent_core import tool
+from registry import Module
+
+
+@tool
+def double(n: int) -> int:
+    """计算整数的双倍。"""
+    return n * 2
+
+
+def register(fast, options):
+    return Module(tools=[double])
+```
+
+在 modules.yaml 的 modules 下增加 example: {enabled: true}。只注册一次即可，主图不需要添加工具名称。也可以在 Python 中通过 Application(extra_tools=[double]) 直接传入简单工具。
+
+registry.py 定义模块描述。prompt、context、sidebar、commands、extensions、sync、startup、shutdown、services 均可选。Tool 可以设置 visible、allowed、approval、writes 以及 after。后处理接收工具值、调用、当前轮消息和最近两轮中的对话文本消息。工具失败返回 Result(False, error=...) 或抛出异常。身份从 current_session() 读取。
+
+Agent 采用单进程会话锁，仅显式标记安全的独立读取可并发，按请求顺序返回结果，写入与审批串行执行。写操作需显式标注 writes，重要操作还应标注 approval 并在业务层实现权限检查和事务。请求去重不能替代外部系统的幂等保证。生产使用前请自行验证目标模型、鉴权及数据保护策略。
+
+## 验收范围
+
+tests 使用模拟模型、模拟网络、临时目录和样例资料。覆盖模型协议分片、长对话、工具错误、重复执行、审批恢复、模块开关、真实本地 DuckDB 和 Chroma 操作、Markdown 导出以及 Streamlit 页面初始化。未使用真实模型凭据、外部数据库、真实网页搜索或神经网络权重。
+
+
+
+## Windows 启动器和聊天界面
+
+双击 TestAgentV2.exe 启动，本地服务准备好后自动打开默认浏览器。重复运行会唤起已有启动器。可以在控制窗口停止或重新启动，关闭控制窗口会等待正在执行的请求结束。服务仅监听本机的动态端口，重启后请使用新打开的页面。当前浏览器中的主题和用户选择按网页地址保存，端口变化后可能需要重新选择。会话原文保存在原来的 SQLite 数据库中。
+
+启动器依赖同目录的 .venv、desktop.py、frontend 和其余项目文件，移动时请保留整个项目。启动失败时可运行 start_web.bat 查看诊断。重编译使用 launcher/build.ps1。TestAgentV2.exe --check 使用无模型模式自动启动本地服务、请求页面并退出，不打开浏览器。
+
+Enter 发送，Shift+Enter 换行。左侧可搜索对话标题、上传共享资料、查看数据表和下载导出文件。单个上传文件上限为 20 MB。点击输入框内的联网按钮限时授权 15 分钟。模型配置也可在 .env 中维护，更改后请重启服务。旧版 Streamlit 页面仍可使用以下命令启动。
+
+    .\.venv\Scripts\python.exe -m streamlit run web_ui.py --server.address 127.0.0.1
+
+preview 中的截图均来自模拟对话和独立临时数据目录。
+
+## 版本管理与 Obsidian
+
+首个本地基线为 `v2.0.0`。日常提交使用 Git 短哈希识别，正式版本使用带说明的标签。现有 EXE 与启动器源码一起纳入版本管理。首次克隆后需自行建立虚拟环境、安装锁定依赖、配置本机 .env 并准备模型，参见上方启动说明。
+
+本仓库使用 `.githooks`。提交、合并、改写提交和标签变动后，从本地分支、标签及当前 HEAD 的可达历史重建笔记中两个标记之间的记录。未提交的文件编辑不会触发同步。手写补充放在自动区外。每次更新可按以下格式记录。
+
+```text
+fix(memory): 修正停用后仍显示旧偏好的问题
+
+变更：解释影响范围和原因
+验证：记录测试方法、结果和未验证项
+```
+
+钩子在操作完成后运行，失败不会撤销提交。修复路径或笔记标记后可随时执行 `python tools/sync_obsidian.py` 补记，再用 `python tools/sync_obsidian.py --check` 验证。不要把敏感信息写入提交标题或公开的变更和验证行。
+
+本机已配置。换电脑或重新克隆时，Git 不会复制本地配置。先准备同名笔记，保留独占一行的 `<!-- TestAgentV2:git:start -->` 和 `<!-- TestAgentV2:git:end -->` 标记，检查已有钩子，再在仓库根目录设置。下面的路径请按本机替换。
+
+```powershell
+git config --local testagent.obsidianLog "D:/ObsidianNotions/SomeStudy/12 工程变更日志/TestAgentV2 变更日志.md"
+git config --local testagent.python ((Get-Command python.exe).Source.Replace('\','/'))
+git config --local core.hooksPath .githooks
+python tools/sync_obsidian.py
+python tools/sync_obsidian.py --check
+```

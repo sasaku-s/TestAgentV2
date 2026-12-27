@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover"
+    />
+    <title>TestAgent V2</title>
+    <link rel="icon" href="/star.svg" />
+    <link rel="stylesheet" href="/ui.css" />
+    <link rel="stylesheet" href="/manage.css" />
+    <script defer src="/activity.js"></script>
+    <script defer src="/settings.js"></script>
+    <script defer src="/ui.js"></script>
+    <script defer src="/manage.js"></script>
+  </head>
+  <body>
+    <div id="shade"></div>
+    <aside>
+      <div class="rail">
+        <button data-icon="menu" class="icon menu" title="收起侧栏"></button
+        ><button
+          class="icon"
+          data-icon="search"
+          id="search"
+          title="搜索对话"
+        ></button>
+      </div>
+      <button class="new" data-icon="edit" id="new">发起新对话</button>
+      <button data-icon="folder" id="files">知识库</button>
+      <button id="memories" data-icon="bulb">长期记忆</button>
+      <button data-icon="download" id="exports">导出文件</button>
+      <h3>最近对话</h3>
+      <nav id="recent"></nav>
+      <div class="bottom">
+        <button data-icon="settings" id="settings">设置与偏好</button>
+      </div>
+    </aside>
+    <main>
+      <header>
+        <button class="icon menu" data-icon="menu" title="展开侧栏"></button
+        ><strong>TestAgent</strong><span class="version">V2</span>
+        <div class="fill"></div>
+        <button
+          class="icon"
+          id="theme"
+          data-icon="moon"
+          title="切换主题"
+        ></button
+        ><button id="profile" title="切换本机用户">L</button>
+      </header>
+      <section id="feed" aria-live="polite">
+        <div id="log" class="wrap"></div>
+      </section>
+      <section id="home">
+        <div id="art">
+          <svg viewBox="0 0 820 140" preserveAspectRatio="none">
+            <defs>
+              <linearGradient id="ink">
+                <stop stop-color="#37c0fa" stop-opacity="0" />
+                <stop offset=".22" stop-color="#4caaff" />
+                <stop offset=".48" stop-color="#4867fc" />
+                <stop offset=".73" stop-color="#b478ff" />
+                <stop offset="1" stop-color="#ff87ae" stop-opacity="0" />
+              </linearGradient>
+            </defs>
+            <g
+              id="waves"
+              fill="none"
+              stroke="url(#ink)"
+              stroke-width="1"
+            ></g></svg
+          ><img src="/star.svg" alt="" />
+        </div>
+        <h1>今天想聊些什么？</h1>
+      </section>
+      <div class="wrap" id="dock">
+        <section id="pending"></section>
+        <div id="box">
+          <div id="chips"></div>
+          <textarea
+            id="text"
+            rows="1"
+            placeholder="问问 TestAgent"
+            aria-label="输入消息"
+          ></textarea>
+          <div class="bar">
+            <button
+              class="icon"
+              id="add"
+              title="添加到共享资料库"
+              data-icon="plus"
+            ></button
+            ><input type="file" id="upload" hidden multiple />
+            <button data-icon="globe" id="online">联网</button>
+            <div class="fill"></div>
+            <button id="model"><span></span><i data-icon="down"></i></button>
+            <button
+              class="icon"
+              id="send"
+              title="发送消息"
+              data-icon="up"
+              disabled
+            ></button>
+          </div>
+        </div>
+        <div id="ideas"></div>
+      </div>
+      <footer>TestAgent 的回答可能有误，请核对重要信息。</footer>
+    </main>
+    <section id="manager" hidden>
+      <header>
+        <button class="icon menu" data-icon="menu" title="展开侧栏"></button
+        ><button id="back">← 返回对话</button>管理中心
+      </header>
+      <div id="workspace">
+        <div class="managerBar">
+          <div>
+            <div id="managerTitle"></div>
+            <p id="managerInfo"></p>
+          </div>
+          <div id="commands"></div>
+        </div>
+        <div id="managerGrid">
+          <section>
+            <div class="finder">
+              <label data-icon="search"
+                ><input id="filter" autocomplete="off"
+              /></label>
+              <div id="quick"></div>
+            </div>
+            <div id="filters"></div>
+            <div id="records"></div>
+            <p id="syncInfo"></p>
+          </section>
+          <section id="inspector"></section>
+        </div>
+      </div>
+    </section>
+    <dialog>
+      <div class="heading">
+        <h2></h2>
+        <button data-icon="close" class="icon" title="关闭" id="close"></button>
+      </div>
+      <section id="panel"></section>
+    </dialog>
+    <div id="toast" role="status"></div>
+  </body>
+</html>

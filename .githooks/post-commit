@@ -1,0 +1,5 @@
+#!/bin/sh
+# Consume any Git hook input before starting the synchronizer.
+cat >/dev/null
+py=$(git config --local --get testagent.python) || py=python
+exec "$py" -B -X utf8 tools/sync_obsidian.py

@@ -1,0 +1,12 @@
+modules:
+  knowledge:
+    enabled: true
+  memory:
+    enabled: true
+  database:
+    enabled: true
+  web:
+    enabled: true
+    default_access: false
+  export:
+    enabled: true

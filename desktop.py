@@ -1,0 +1,287 @@
+"""Loopback browser host. Never expose this local profile switcher over a network."""
+
+import base64
+import json
+import sys
+import threading
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import quote
+
+from markdown_it import MarkdownIt
+
+import config
+from management import manage, InvalidSettings
+from agent_core import Session
+from app import Application
+
+STATIC = Path(__file__).parent / "frontend"
+render = (
+    MarkdownIt("commonmark", {"html": False, "breaks": True})
+    .enable("table")
+    .disable("image")
+)
+
+
+def encode(obj):
+    return json.dumps(obj, ensure_ascii=False).encode()
+
+
+def conversations(agent, s):
+    rows = agent.store.execute("""
+        SELECT sid, json_extract(body,'$[0].data.content') FROM turns
+        WHERE seq IN (SELECT min(seq) FROM turns GROUP BY sid)
+        ORDER BY (SELECT max(seq) FROM turns t WHERE t.sid=turns.sid) DESC""")
+    result = {}
+    for sid, text in rows:
+        workspace, user, thread = json.loads(sid)
+        if (workspace, user) == (s.workspace, s.user):
+            result[thread] = str(text).strip()[:65]
+    # Include first turns waiting at a checkpoint before any archive exists.
+    if agent.store.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='checkpoints'"
+    ):
+        for (sid,) in agent.store.execute("SELECT DISTINCT thread_id FROM checkpoints"):
+            workspace, user, thread = json.loads(sid)
+            if user == s.user and workspace == s.workspace and thread not in result:
+                result[thread] = "未完成的对话"
+    return result
+
+
+def view(app, s):
+    agent = app.agent
+    modules = app.modules
+    state = agent.status(s)
+    msgs = agent.history(s) + state.pop("messages")
+    history = []
+    for m in msgs:
+        if m.type in ("human", "ai") and m.text:
+            history.append(
+                dict(
+                    role=m.type,
+                    text=str(m.text),
+                    metrics=m.response_metadata.get("turn_metrics"),
+                    html=render.render(str(m.text)) if m.type == "ai" else "",
+                )
+            )
+        elif m.type == "tool":
+            history.append(
+                dict(
+                    role="tool",
+                    text=m.name,
+                    status=m.status,
+                    ms=(m.artifact or {}).get("elapsed_ms"),
+                )
+            )
+    caps = modules.services
+    return dict(
+        model=config.LLM_MODEL,
+        sync=app.index.state,
+        modules=list(modules.items),
+        chats=conversations(agent, s),
+        messages=history,
+        extensions=[e for m in modules.items.values() for e in m.extensions],
+        online=caps["online"](s) if "online" in caps else None,
+        **state,
+    )
+
+
+def uploads(app):
+    types = {e for m in app.modules.items.values() for e in m.extensions}
+    return {
+        p.name: p
+        for p in config.UPLOAD_DIR.glob("*")
+        if p.is_file() and not p.is_symlink() and p.suffix[1:].lower() in types
+    }
+
+
+class LocalServer(ThreadingHTTPServer):
+    daemon_threads = False
+
+    def __init__(self, app):
+        super().__init__(("127.0.0.1", 0), Handler)
+        self.app = app
+        self.origin = "http://127.0.0.1:" + str(self.server_port)
+        self.sync_lock = threading.Lock()
+
+
+class Handler(BaseHTTPRequestHandler):
+    timeout = 8
+
+    def log_message(self, *args):
+        pass
+
+    def headers_for(self, status, kind, size=None, filename=None):
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; style-src 'self' 'unsafe-inline'",
+        )
+        if size is not None:
+            self.send_header("Content-Length", str(size))
+        if filename:
+            self.send_header(
+                "Content-Disposition", "attachment; filename*=UTF-8''" + quote(filename)
+            )
+        self.end_headers()
+
+    def send(self, data, status=200, kind="application/json", filename=None):
+        raw = data if isinstance(data, bytes) else encode(data)
+        self.headers_for(status, kind, len(raw), filename)
+        self.wfile.write(raw)
+
+    def do_GET(self):
+        if self.path not in (
+            "/manage.js",
+            "/manage.css",
+            "/activity.js",
+            "/settings.js",
+            "/",
+            "/ui.css",
+            "/ui.js",
+            "/star.svg",
+        ):
+            return self.send({}, 404)
+        path = STATIC / ("index.html" if self.path == "/" else self.path[1:])
+        self.send(
+            path.read_bytes(),
+            kind={
+                ".js": "text/javascript",
+                ".css": "text/css",
+                ".svg": "image/svg+xml",
+                ".html": "text/html; charset=utf-8",
+            }[path.suffix],
+        )
+
+    def do_POST(self):
+        if (
+            "http://" + self.headers.get("Host", "") != self.server.origin
+            or self.headers.get("Origin") != self.server.origin
+            or self.headers.get("X-TestAgent") != "1"
+        ):
+            return self.send({}, 403)
+        try:
+            size = int(self.headers.get("Content-Length", 0))
+            if not 0 < size <= 30 * 1024 * 1024:
+                return self.send({"error": "请求过大，请分批处理。"}, 413)
+            data = json.loads(self.rfile.read(size))
+            s = Session(data["user"], data["thread"])
+            app = self.server.app
+            if self.path.startswith("/manage/"):
+                return self.send(manage(self.path, app, s, data))
+            if app is None:
+                return self.send({"setup": True})
+            agent = app.agent
+            mods = app.modules
+            services = mods.services
+            action = self.path
+            if action == "/state":
+                return self.send(view(app, s))
+            if action == "/files":
+                return self.send(
+                    dict(
+                        uploads=list(uploads(app)),
+                        exports=[
+                            p.name for p in services.get("downloads", lambda _: [])(s)
+                        ],
+                        tables=[
+                            item["table_name"]
+                            for item in services.get("tables", lambda: [])()
+                        ]
+                        if data.get("tables")
+                        else [],
+                    )
+                )
+            if action == "/download":
+                p = next(
+                    p
+                    for p in services["downloads"](s)
+                    if p.name == data["name"] and not p.is_symlink()
+                )
+                return self.send(
+                    p.read_bytes(), kind="application/octet-stream", filename=p.name
+                )
+            if action in ("/sync", "/upload", "/remove"):
+                with self.server.sync_lock:
+                    if action == "/upload":
+                        name = data["name"]
+                        if (
+                            not name
+                            or any(c in name for c in "/\\:")
+                            or Path(name).is_reserved()
+                            or Path(name).suffix[1:].lower()
+                            not in [
+                                e for m in mods.items.values() for e in m.extensions
+                            ]
+                        ):
+                            return self.send({"error": "文件名或格式不支持。"}, 400)
+                        content = base64.b64decode(data["body"], validate=True)
+                        config.UPLOAD_DIR.mkdir(exist_ok=True, parents=True)
+                        with (config.UPLOAD_DIR / name).open("xb") as f:
+                            f.write(content)
+                    if action == "/remove":
+                        uploads(app)[data["name"]].unlink()
+                    stats = app.index.run()
+                    return self.send({"stats": stats})
+            if action == "/online":
+                services["set_online"](s, data["enabled"] is True)
+                return self.send({"online": services["online"](s)})
+            if action == "/abandon":
+                agent.abandon(s, data["id"])
+                return self.send({})
+            if action == "/chat":
+                events = agent.stream(s, data["text"])
+            elif action == "/resume":
+                events = agent.resume(s, data["id"], data["allow"])
+            elif action == "/retry":
+                events = agent.retry(s)
+            else:
+                return self.send({}, 404)
+        except InvalidSettings as exc:
+            return self.send({"error": str(exc)}, 400)
+        except FileExistsError:
+            return self.send({"error": "已存在同名文件，请更名后上传。"}, 409)
+        except Exception as exc:
+            return self.send(
+                {"error": "操作失败，请核对当前状态。" + type(exc).__name__}, 400
+            )
+        self.headers_for(200, "application/x-ndjson")
+        try:
+            for event in events:
+                self.wfile.write(encode({"kind": event.kind, **event.data}) + b"\n")
+        except OSError:
+            pass
+        except Exception:
+            self.wfile.write(b'{"kind":"turn_failed"}\n')
+        finally:
+            events.close()
+
+
+def main():
+    app = Application() if config.LLM_API_KEY else None
+    try:
+        if app:
+            app.index.start()
+        with LocalServer(app) as server:
+            print("READY " + server.origin, flush=True)
+            if "--managed" in sys.argv:
+
+                def monitor():
+                    sys.stdin.readline()
+                    server.shutdown()
+
+                threading.Thread(target=monitor, daemon=True).start()
+            else:
+                webbrowser.open(server.origin)
+            server.serve_forever(poll_interval=0.2)
+    finally:
+        if app:
+            app.close()
+
+
+if __name__ == "__main__":
+    main()

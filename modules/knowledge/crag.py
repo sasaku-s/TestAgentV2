@@ -1,0 +1,46 @@
+import json
+
+from langchain_core.messages import HumanMessage, SystemMessage
+
+from config import CRAG_MIN_SCORE, KB_TOP_K
+
+from .store import get_document_store
+
+
+def feedback(fast):
+    def after(value, call, messages, previous):
+        text, metrics = value
+        result = {"content": text, "metrics": metrics}
+        score = metrics["max_rerank_score"]
+        low = (
+            not metrics["hit_count"]
+            or (score is not None and score < CRAG_MIN_SCORE)
+            or (score is None and (metrics["max_rrf_score"] or 0) < 0.015)
+        )
+        if not low or metrics["short_circuited"]:
+            return result
+        try:
+            prompt = {
+                "recent": [str(m.text)[:500] for m in previous[-4:]],
+                "question": messages[0].content,
+                "query": call["args"]["query"],
+            }
+            reply = fast.invoke(
+                [
+                    SystemMessage(
+                        content="结合本轮问题和已解析的检索词，只返回一次替代检索短语。"
+                    ),
+                    HumanMessage(content=json.dumps(prompt, ensure_ascii=False)),
+                ]
+            )
+            query = str(reply.text).strip()[:300]
+            if query and query != prompt["query"]:
+                hits = get_document_store().search(query=query, top_k=KB_TOP_K)
+                result["supplement"] = [
+                    {k: h.get(k) for k in ("title", "section", "content")} for h in hits
+                ]
+        except Exception:
+            result["rewrite_failed"] = True
+        return result
+
+    return after
