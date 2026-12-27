@@ -1,19 +1,71 @@
-# TestAgent V2
+# TestAgentV2
 
-独立的本机 Python 项目。原 TestAgent 的五类功能迁入 modules，通用循环采用 AgentCore 源码的独立副本。没有运行时路径依赖。保留原作者 sasaku-s 的 MIT 许可，详见 LICENSE。
+**用自然语言检索文档、查询表格，并把结果导出成报告。** TestAgentV2 是一个在本机运行的 Python 桌面助手。大模型根据对话选择工具，程序负责权限检查、执行和回传结果。你可以展开调用记录，查看回答用到了哪些资料和工具。
 
-## 启动
+[快速开始](#快速开始) · [功能开关](#功能开关) · [新增模块](#新增模块) · [MIT 许可](LICENSE)
 
-1. 仅在没有 .env 时复制 .env.example 为 .env，填写 LLM_API_KEY、LLM_BASE_URL、LLM_MODEL。可选 FAST_LLM_MODEL。模型需支持 OpenAI 兼容 Chat Completions 流式工具调用及 finish_reason。请确认模型地址与密钥属于同一服务商。
-2. 双击 TestAgentV2.exe。命令行可执行下方第一行。首次运行已安装好独立虚拟环境。
-3. 打开侧栏的资料库上传文件，或把文件放入 docs 并点击同步资料。终端使用 /sync。用户可以直接聊天，不需要输入业务命令。
+![TestAgentV2 桌面对话界面，使用模拟资料](preview/chat.png)
+
+## 试一个完整任务
+
+将样例表格 `销售.xlsx` 和说明文件 `统计口径.md` 上传到资料库，完成同步后提问。假设表格里有月份、地区和销售额三列。
+
+> 先查统计口径，再按地区汇总 3 月销售额。列出采用的口径和数据来源，把结果导出为 Word。缺少列时先告诉我。
+
+在对话中展开工具记录，检查检索片段和查询结果，再从侧栏下载报告。没有资料时也可以直接聊天。
+
+| 资料库与检索 | 工具调用过程 |
+| --- | --- |
+| ![资料库](preview/library.png) | ![调用过程](preview/trace.png) |
+
+## 快速开始
+
+推荐 Windows、Python 3.12 和 Git。请准备支持 OpenAI 兼容 Chat Completions、流式工具调用及 `finish_reason` 的模型服务。启动器依赖项目目录和虚拟环境。
+
+### 1. 克隆项目并安装依赖
+
+在 PowerShell 中运行以下命令。
+
+```powershell
+git clone https://github.com/sasaku-s/TestAgentV2.git
+Set-Location TestAgentV2
+py -3.12 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.lock
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+notepad .env
+```
+
+### 2. 配置模型
+
+在 `.env` 填写 `LLM_API_KEY`、`LLM_BASE_URL`、`LLM_MODEL`，可选填 `FAST_LLM_MODEL`。确认密钥和地址属于同一服务商。默认检索使用本地 ONNX 模型，首次使用前执行一次下载。
+
+```powershell
+.\.venv\Scripts\python.exe install_models.py
+```
+
+若只想先体验聊天，可将 `EMBED_PROVIDER=hash` 和 `RERANK_PROVIDER=none` 写入 `.env`，跳过权重下载。此模式的语义检索能力有限。
+
+### 3. 启动并导入资料
+
+双击 `TestAgentV2.exe` 打开本机网页，或运行下方命令进入终端。通过侧栏上传资料，或把文件放入 `docs/` 后同步。终端中使用 `/sync`。
 
 ```powershell
 .\.venv\Scripts\python.exe -X utf8 main.py
-.\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -t . -v
 ```
 
-迁移机器时建议使用 Python 3.12 重新创建虚拟环境并安装 requirements.lock 中的 Windows 验证版本。不要将 .env 和 data 随代码分发。
+> **隐私提示**　模型服务可能收到对话、文档片段和工具结果。关闭网页搜索只会禁用网页工具。请先用样例数据测试，避免将敏感资料发给未经授权的服务。本机用户切换不提供访问控制。
+
+## 代码导览
+
+| 入口 | 职责 |
+| --- | --- |
+| [desktop.py](desktop.py) · [main.py](main.py) | 本机网页和终端两种交互入口 |
+| [app.py](app.py) · [registry.py](registry.py) | 创建应用，按配置装配模型、服务和工具 |
+| [agent_core/](agent_core/) | 管理对话上下文，循环调用模型、校验并执行工具，直至生成回答或暂停等待审批 |
+| [modules/](modules/) · [modules.yaml](modules.yaml) | 五个业务模块和启用配置 |
+| [shared/](shared/) · [management.py](management.py) | 共享服务、资料同步和管理操作 |
+
+本项目从 [TestAgent](https://github.com/sasaku-s/TestAgent) 演进而来，内置独立的 AgentCore 源码，无需同时克隆其他仓库。
 
 ## 功能开关
 
@@ -50,12 +102,10 @@
 from agent_core import tool
 from registry import Module
 
-
 @tool
 def double(n: int) -> int:
     """计算整数的双倍。"""
     return n * 2
-
 
 def register(fast, options):
     return Module(tools=[double])
@@ -69,9 +119,15 @@ Agent 采用单进程会话锁，仅显式标记安全的独立读取可并发�
 
 ## 验收范围
 
+从仓库根目录运行隔离测试和启动器自检。
+
+```powershell
+$env:TESTAGENT_V2_ISOLATED = "1"
+.\.venv\Scripts\python.exe -X utf8 -m unittest discover -s tests -t . -v
+.\TestAgentV2.exe --check
+```
+
 tests 使用模拟模型、模拟网络、临时目录和样例资料。覆盖模型协议分片、长对话、工具错误、重复执行、审批恢复、模块开关、真实本地 DuckDB 和 Chroma 操作、Markdown 导出以及 Streamlit 页面初始化。未使用真实模型凭据、外部数据库、真实网页搜索或神经网络权重。
-
-
 
 ## Windows 启动器和聊天界面
 
@@ -100,12 +156,16 @@ fix(memory): 修正停用后仍显示旧偏好的问题
 
 钩子在操作完成后运行，失败不会撤销提交。修复路径或笔记标记后可随时执行 `python tools/sync_obsidian.py` 补记，再用 `python tools/sync_obsidian.py --check` 验证。不要把敏感信息写入提交标题或公开的变更和验证行。
 
-本机已配置。换电脑或重新克隆时，Git 不会复制本地配置。先准备同名笔记，保留独占一行的 `<!-- TestAgentV2:git:start -->` 和 `<!-- TestAgentV2:git:end -->` 标记，检查已有钩子，再在仓库根目录设置。下面的路径请按本机替换。
+这是维护者可选功能，运行助手无需 Obsidian。Git 不会复制本地配置。先准备同名笔记，保留独占一行的 `<!-- TestAgentV2:git:start -->` 和 `<!-- TestAgentV2:git:end -->` 标记，检查已有钩子，再在仓库根目录设置。下面的路径请按本机替换。
 
 ```powershell
-git config --local testagent.obsidianLog "D:/ObsidianNotions/SomeStudy/12 工程变更日志/TestAgentV2 变更日志.md"
+git config --local testagent.obsidianLog "D:/MyVault/TestAgentV2 变更日志.md"
 git config --local testagent.python ((Get-Command python.exe).Source.Replace('\','/'))
 git config --local core.hooksPath .githooks
 python tools/sync_obsidian.py
 python tools/sync_obsidian.py --check
 ```
+
+## 许可证
+
+Copyright (c) 2026 sasaku-s。项目源码采用 [MIT License](LICENSE)，允许使用、修改及再分发。分发时请保留版权声明和许可文本。第三方依赖及另行下载的模型遵循各自的许可条款。
