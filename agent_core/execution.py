@@ -3,10 +3,13 @@
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+
 from langchain_core.messages import ToolMessage
+
 from .events import Event
 from .guardrails import signature
 from .session import Session
+from .tool_cache import lookup
 from .tools import Result
 
 
@@ -44,18 +47,23 @@ def execute_batch(state, registry, limits, emit):
         value = registry.run(scope, state["rid"], call, state["messages"])
         return value, round((time.monotonic() - start) * 1000)
 
-    def finish(index, outcome, ms):
+    def finish(index, outcome, ms, cached=False):
         call = calls[index]
         key = signature(call)
         if outcome.ok:
             failures.pop(key, None)
-            kind = "tool_succeeded"
+            kind = "tool_cached" if cached else "tool_succeeded"
         else:
             failures[key] = failures.get(key, 0) + 1
             kind = "tool_cancelled" if outcome.error == "cancelled" else "tool_failed"
         meta = dict(id=call["id"], name=call["name"], elapsed_ms=ms)
         emit(Event(kind, {**meta, "error": outcome.error}))
         # Keep timings for replay but never forward internal event metadata as tool text.
+        spec = registry.items.get(call["name"])
+        meta["barrier"] = not spec or spec.writes or spec.approval
+        meta["signature"] = key
+        if spec and spec.cacheable and outcome.ok:
+            meta["cache_key"] = registry.cache_key(call)
         results[index] = ToolMessage(
             content=json.dumps(vars(outcome), ensure_ascii=False),
             name=call["name"],
@@ -84,6 +92,12 @@ def execute_batch(state, registry, limits, emit):
             if reason:
                 finish(index, Result(False, error=reason), 0)
                 continue
+            # 缓存命中也必须通过上面的实时权限和参数校验。
+            if registry.items[call["name"]].cacheable:
+                saved = lookup(state["messages"], registry.cache_key(call))
+                if saved is not None:
+                    finish(index, saved, 0, cached=True)
+                    continue
             emit(Event("tool_started", {"id": call["id"], "name": call["name"]}))
             if len(calls) == 1:
                 finish(index, *run(index))

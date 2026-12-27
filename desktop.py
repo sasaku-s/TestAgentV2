@@ -12,9 +12,9 @@ from urllib.parse import quote
 from markdown_it import MarkdownIt
 
 import config
-from management import manage, InvalidSettings
 from agent_core import Session
 from app import Application
+from management import InvalidSettings, manage
 
 STATIC = Path(__file__).parent / "frontend"
 render = (
@@ -71,6 +71,7 @@ def view(app, s):
                     role="tool",
                     text=m.name,
                     status=m.status,
+                    cached=(m.artifact or {}).get("kind") == "tool_cached",
                     ms=(m.artifact or {}).get("elapsed_ms"),
                 )
             )
@@ -230,6 +231,10 @@ class Handler(BaseHTTPRequestHandler):
             if action == "/online":
                 services["set_online"](s, data["enabled"] is True)
                 return self.send({"online": services["online"](s)})
+            if action == "/cancel-wait":
+                from agent_core.retry import cancel_wait
+
+                return self.send({"cancelled": cancel_wait(s, data["ticket"])})
             if action == "/abandon":
                 agent.abandon(s, data["id"])
                 return self.send({})

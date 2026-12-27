@@ -8,6 +8,7 @@ from .events import Event
 from .graph import build_graph
 from .guardrails import Limits
 from .memory import Memory
+from .retry import RequestFailure
 from .session import Store, thread_lock
 from .tools import Registry
 
@@ -120,7 +121,14 @@ class Agent:
                     payload, config, stream_mode="custom", durability="sync"
                 )
             except Exception as exc:
-                yield Event("turn_failed", {"error": type(exc).__name__})
+                yield Event(
+                    "turn_failed",
+                    {
+                        "error": str(exc)
+                        if isinstance(exc, RequestFailure)
+                        else type(exc).__name__
+                    },
+                )
                 return
             final = self.graph.get_state(config)
             if final.interrupts:

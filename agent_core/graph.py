@@ -7,11 +7,13 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
 from .events import Event
-from .guardrails import signature
-from .models import generate
-from .session import Session
 from .execution import execute_batch
+from .guardrails import signature
 from .metrics import measure, totals
+from .models import generate
+from .retry import request
+from .session import Session
+from .tool_cache import stalled
 
 
 class State(TypedDict):
@@ -41,17 +43,48 @@ def build_graph(model, registry, context, store, limits):
             for schema, item in zip(registry.schemas, registry.items.values())
             if item.visible(scope)
         ]
+        summarize = stalled(state["messages"])
+        if summarize:
+            schemas = []
+            emit(Event("no_progress", {}))
         bound = model.bind_tools(schemas) if schemas else model
         prompt = context.build(Session(**state["scope"]), state["messages"], schemas)
-        try:
-            tick = time.monotonic()
-            reply = generate(bound, prompt, emit)
-            reply.response_metadata["measurement"] = measure(
-                reply, time.monotonic() - tick
+        if summarize:
+            prompt[0] = prompt[0].model_copy(
+                update={
+                    "content": prompt[0].content
+                    + "\n重复查询未获得新信息。本步仅依据已有结果回答，证据不足请说明缺失项。"
+                }
             )
-        except Exception as exc:
-            raise RuntimeError("model request failed: " + type(exc).__name__) from None
+        # 流一旦已经展示正文，交给 checkpoint 手动恢复，禁止自动拼接两次回答。
+        streamed = False
+
+        def publish(event):
+            nonlocal streamed
+            if event.kind == "text_delta":
+                streamed = True
+            emit(event)
+
+        stats = {}
+        tick = time.monotonic()
+        reply = request(
+            lambda: generate(bound, prompt, publish),
+            getattr(model, "openai_api_base", None)
+            or ("default" if hasattr(model, "openai_api_base") else None),
+            session=scope,
+            emit=emit,
+            started=lambda: streamed,
+            tokens=context.count(prompt) + len(str(schemas)) // 2,
+            seconds=limits.seconds - state["spent"] - (tick - start),
+            stats=stats,
+        )
+        reply.response_metadata["measurement"] = {
+            **measure(reply, time.monotonic() - tick),
+            **stats,
+        }
         calls = reply.tool_calls
+        if summarize and calls:
+            return {"stop": "no_progress"}
         ids = [c["id"] for c in calls]
         if not all(ids) or len(set(ids)) != len(ids):
             raise ValueError("invalid tool call IDs")

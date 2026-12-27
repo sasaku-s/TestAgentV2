@@ -1,8 +1,7 @@
-from registry import Module
 from agent_core import Tool
+from registry import Module
 
-from . import get_data_manager, get_table_store
-from . import manage
+from . import get_data_manager, get_table_store, manage
 from .tools import build_sql_tools
 
 
@@ -15,7 +14,15 @@ def sidebar(st, s):
 
 def register(fast, options):
     return Module(
-        tools=[Tool(t, parallel=True) for t in build_sql_tools()],
+        # 仅复用本轮表清单与结构。实时查询可能随外部系统变化，始终重新执行。
+        tools=[
+            Tool(
+                t,
+                parallel=True,
+                cacheable=t.name in {"list_data_tables", "describe_table"},
+            )
+            for t in build_sql_tools()
+        ],
         extensions=("csv", "xlsx"),
         sidebar=sidebar,
         reindex=lambda source: get_table_store().sync(force=source),

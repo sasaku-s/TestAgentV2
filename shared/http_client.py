@@ -9,6 +9,20 @@ import threading
 
 import httpx
 
+from agent_core.retry import request
+
+
+def post_json(client, url, headers, payload, **options):
+    """仅供无写入副作用的模型 API 使用，不接管业务工具的 HTTP 请求。"""
+
+    def send():
+        response = client.post(url, headers=headers, json=payload)
+        response.raise_for_status()
+        return response.json()
+
+    return request(send, url, tokens=len(str(payload)) // 2, **options)
+
+
 _DEFAULT_LIMITS = httpx.Limits(
     max_connections=20,
     max_keepalive_connections=10,

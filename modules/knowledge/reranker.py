@@ -17,7 +17,7 @@ from config import (
     RERANK_MODEL,
     RERANK_PROVIDER,
 )
-from shared.http_client import get_http_client
+from shared.http_client import get_http_client, post_json
 
 logger = logging.getLogger("rag_agent")
 
@@ -61,9 +61,7 @@ def _rerank_via_api(query: str, candidates: list[dict], top_k: int) -> list[dict
         "documents": [item["content"] for item in candidates],
         "top_n": min(top_k, len(candidates)),
     }
-    resp = get_http_client().post(url, headers=headers, json=payload)
-    resp.raise_for_status()
-    results = resp.json().get("results", [])
+    results = post_json(get_http_client(), url, headers, payload).get("results", [])
 
     scored: list[dict] = []
     for res in results:

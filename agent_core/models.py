@@ -4,10 +4,18 @@ from langchain_core.messages import AIMessage, message_chunk_to_message
 from langchain_openai import ChatOpenAI
 
 from .events import Event
+from .retry import request
 
 
 class UsageChatOpenAI(ChatOpenAI):
-    """Normalize compatible endpoints which send cache hits outside prompt_tokens_details."""
+    # 辅助 invoke（摘要、记忆判断、补搜）也共享额度。主对话走 graph 的流式入口。
+    def _generate(self, messages, *args, **kwargs):
+        generate_once = super()._generate
+        return request(
+            lambda: generate_once(messages, *args, **kwargs),
+            self.openai_api_base or "default",
+            tokens=sum(len(str(m.content)) for m in messages) // 2,
+        )
 
     def _convert_chunk_to_generation_chunk(self, chunk, *args, **kwargs):
         usage = chunk.get("usage") or {}
@@ -32,7 +40,7 @@ def openai_model(
     base_url=None,
     api_key=None,
     timeout=45,
-    max_retries=2,
+    max_retries=0,
     stream_usage=True,
 ):
     return UsageChatOpenAI(
@@ -47,14 +55,22 @@ def openai_model(
 
 
 def generate(model, messages, emit):
+    # 兼容服务有时每个分片都附累计 usage；相加会把输入放大数百倍。
+    # 只取最后一个携带统计的分片，正文和工具参数仍按原顺序拼接。
+    usage = None
     total = None
     for chunk in model.stream(messages):
+        if chunk.usage_metadata:
+            usage = chunk.usage_metadata
+            chunk = chunk.model_copy(update={"usage_metadata": None})
         total = chunk if total is None else total + chunk
         if chunk.text:
             emit(Event("text_delta", {"text": str(chunk.text)}))
     if total is None:
         raise ValueError("empty stream")
     reply = message_chunk_to_message(total)
+    if usage:
+        reply.usage_metadata = usage
     if isinstance(
         getattr(model, "bound", model), ChatOpenAI
     ) and not reply.response_metadata.get("finish_reason"):

@@ -11,6 +11,7 @@ class Limits:
     seconds: float = 120
     keep_turns: int = 4
     summarize_after: int = 6000
+    tool_chars: int = 6000
 
     def __post_init__(self):
         if min(vars(self).values()) <= 0:

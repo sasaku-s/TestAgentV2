@@ -33,6 +33,11 @@ class Tool:
     writes: bool = False
     parallel: bool = False
     allowed: Callable = lambda s, args: True
+    cacheable: bool = False
+
+    def __post_init__(self):
+        if self.cacheable and (self.writes or self.approval):
+            raise ValueError("only independent reads can be cached")
 
 
 @dataclass(frozen=True)
@@ -68,6 +73,12 @@ class Registry:
         except Exception:
             return "invalid_arguments"
         return ""
+
+    def cache_key(self, call):
+        """校验成功后补齐默认值，省略默认参数和显式提供默认参数等价。"""
+        schema = self.items[call["name"]].action.get_input_schema()
+        args = schema.model_validate(call["args"], strict=True).model_dump(mode="json")
+        return signature({"name": call["name"], "args": args})
 
     def run(self, s, rid, call, messages):
         item = self.items[call["name"]]

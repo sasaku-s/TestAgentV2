@@ -14,6 +14,7 @@ const activity = {
   },
   status: {
     tool_requested: "等待执行",
+    tool_cached: "复用本轮结果",
     tool_started: "执行中",
     tool_succeeded: "已完成",
     tool_failed: "未完成",
@@ -77,5 +78,11 @@ const activity = {
         " / " +
         rate,
     );
+    if (m.retries != null) {
+      el(box, "div",
+        "重试 " + m.retries + " 次 · 等待 " + duration(m.wait_ms) +
+        " · 工具请求 " + m.tool_calls + " 次 · 复用 " + m.tool_hits +
+        " 次 · 工具累计 " + duration(m.tool_ms));
+    }
   },
 };

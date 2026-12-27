@@ -36,4 +36,16 @@ def totals(messages, elapsed):
         model_ms=total("model_ms"),
         elapsed_ms=round(elapsed * 1000),
         requests=len(parts),
+        retries=sum(p.get("retries", 0) for p in parts),
+        wait_ms=sum(p.get("wait_ms", 0) for p in parts),
+        tool_ms=sum(
+            (m.artifact or {}).get("elapsed_ms", 0)
+            for m in messages
+            if m.type == "tool"
+        ),
+        tool_calls=sum(m.type == "tool" for m in messages),
+        tool_hits=sum(
+            m.type == "tool" and (m.artifact or {}).get("kind") == "tool_cached"
+            for m in messages
+        ),
     )

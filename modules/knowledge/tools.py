@@ -11,8 +11,8 @@ def build_knowledge_tools() -> list:
     """按当前 workspace 配置构建知识库检索工具。"""
     tool_description = (
         f"检索当前知识库「{WORKSPACE_NAME}」（{WORKSPACE_DESCRIPTION}）。\n"
-        "当用户询问知识库内的文档、规范、流程、代码或项目记录时，必须优先调用此工具。\n"
-        "如果第一次没找到理想结果，可以换一个更精准的关键词再调用一次。"
+        "用于文档、规范、流程、代码和业务背景。表格统计优先查询结构化数据，需要规则或文档依据时再联合检索。\n"
+        "需要补充缺失依据时才换检索词；已有明确答案直接引用。"
     )
 
     @tool("search_knowledge_base", description=tool_description)

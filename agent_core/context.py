@@ -84,8 +84,8 @@ class Context:
             budget -= self.count(
                 [HumanMessage(content=json.dumps(schemas, ensure_ascii=False))]
             )
-        for cap in (None, 1200, 300, 48):
-            tail = current if cap is None else fold(current, cap)
+        for cap in (self.limits.tool_chars, 1200, 300, 48):
+            tail = fold(current, min(cap, self.limits.tool_chars))
             if self.count(head + tail) <= budget:
                 break
         else:

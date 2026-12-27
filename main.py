@@ -50,13 +50,18 @@ def main():
                 if event.kind == "text_delta":
                     print(event.data["text"], end="", flush=True)
                 elif event.kind in {
+                    "request_wait",
+                    "tool_cached",
                     "turn_failed",
                     "turn_stopped",
                     "tool_failed",
                     "tool_started",
                     "tool_cancelled",
                 }:
-                    print(event.kind, event.data)
+                    print(
+                        event.kind,
+                        {k: v for k, v in event.data.items() if k != "ticket"},
+                    )
             print()
 
 

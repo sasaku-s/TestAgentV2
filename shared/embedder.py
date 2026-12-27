@@ -7,11 +7,8 @@
 
 import math
 import threading
-import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from functools import lru_cache
-
-import httpx
 
 from config import (
     EMBED_API_BASE,
@@ -26,7 +23,7 @@ from config import (
     MODEL_CACHE_DIR,
     QUERY_INSTRUCTION,
 )
-from shared.http_client import get_http_client
+from shared.http_client import get_http_client, post_json
 
 
 # ==================== 【块 1】本地模型懒加载（按需导入 sentence_transformers） ====================
@@ -49,91 +46,30 @@ def _get_local_model():
 
 
 # ==================== 【块 2】OpenAI 兼容 /embeddings API 客户端 ====================
-_MAX_RETRY_DELAY_SECONDS = 5.0
-
-
-class _EmbedAborted(RuntimeError):
-    """内部信号：并发 batch 已被其他失败中断，不再发送后续请求。"""
-
-
-def _is_retryable_status(status_code) -> bool:
-    if not isinstance(status_code, int):
-        return False
-    return status_code == 429 or 500 <= status_code < 600
-
-
-def _retry_delay_seconds(resp, attempt: int) -> float:
-    """优先尊重 Retry-After，否则按 0.5s / 1s / 2s 指数退避，并做上限保护。"""
-    if resp is not None:
-        retry_after = resp.headers.get("Retry-After", "").strip()
-        if retry_after:
-            try:
-                seconds = float(retry_after)
-            except ValueError:
-                seconds = math.nan
-            if math.isfinite(seconds):
-                return min(max(seconds, 0.0), _MAX_RETRY_DELAY_SECONDS)
-    return min(0.5 * (2**attempt), _MAX_RETRY_DELAY_SECONDS)
-
-
-def _check_abort(abort_event: threading.Event | None) -> None:
-    if abort_event is not None and abort_event.is_set():
-        raise _EmbedAborted("Embedding 并发调用已中断。")
-
-
-def _wait_or_abort(abort_event: threading.Event | None, seconds: float) -> None:
-    """可被中断的退避等待；收到 abort 信号立即唤醒，避免拖慢失败返回。"""
-    if abort_event is None:
-        time.sleep(seconds)
-        return
-    if abort_event.wait(seconds):
-        raise _EmbedAborted("Embedding 并发调用已中断。")
-
-
-def _embed_batch(
-    client,
-    url: str,
-    headers: dict,
-    batch: list[str],
-    abort_event: threading.Event | None = None,
-) -> list[list[float]]:
-    """发送单个 batch；429/5xx 与传输层瞬断自动重试，其余错误立即抛出。"""
-    for attempt in range(EMBED_MAX_RETRIES + 1):
-        _check_abort(abort_event)
-        try:
-            resp = client.post(
-                url,
-                headers=headers,
-                json={"model": EMBED_MODEL, "input": batch},
-            )
-        except httpx.TransportError:
-            if attempt >= EMBED_MAX_RETRIES:
-                raise
-            _wait_or_abort(abort_event, _retry_delay_seconds(None, attempt))
-            continue
-
-        if _is_retryable_status(resp.status_code) and attempt < EMBED_MAX_RETRIES:
-            _wait_or_abort(abort_event, _retry_delay_seconds(resp, attempt))
-            continue
-
-        resp.raise_for_status()
-        payload = resp.json()
-        items = payload.get("data") if isinstance(payload, dict) else None
-        if not isinstance(items, list) or len(items) != len(batch):
-            actual = len(items) if isinstance(items, list) else "非列表"
-            raise RuntimeError(
-                f"Embedding API 返回条数异常：期望 {len(batch)}，实际 {actual}"
-            )
-        try:
-            ordered = sorted(items, key=lambda item: int(item["index"]))
-            indices = [int(item["index"]) for item in ordered]
-        except (KeyError, TypeError, ValueError) as exc:
-            raise RuntimeError("Embedding API 返回缺少合法的 index 字段。") from exc
-        if indices != list(range(len(batch))):
-            raise RuntimeError(f"Embedding API 返回 index 不连续：{indices}")
-        return [item["embedding"] for item in ordered]
-
-    raise RuntimeError("Embedding API 重试次数已耗尽。")
+def _embed_batch(client, url, headers, batch, abort_event=None):
+    """并发批次共享请求预算，兄弟任务失败时中止等待。"""
+    payload = post_json(
+        client,
+        url,
+        headers,
+        {"model": EMBED_MODEL, "input": batch},
+        retries=EMBED_MAX_RETRIES,
+        abort=abort_event,
+    )
+    items = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(items, list) or len(items) != len(batch):
+        actual = len(items) if isinstance(items, list) else "非列表"
+        raise RuntimeError(
+            f"Embedding API 返回条数异常：期望 {len(batch)}，实际 {actual}"
+        )
+    try:
+        ordered = sorted(items, key=lambda item: int(item["index"]))
+        indices = [int(item["index"]) for item in ordered]
+    except (KeyError, TypeError, ValueError) as exc:
+        raise RuntimeError("Embedding API 返回缺少合法的 index 字段。") from exc
+    if indices != list(range(len(batch))):
+        raise RuntimeError(f"Embedding API 返回 index 不连续：{indices}")
+    return [item["embedding"] for item in ordered]
 
 
 def _embed_via_api(texts: list[str]) -> list[list[float]]:
@@ -189,12 +125,7 @@ def _embed_via_api(texts: list[str]) -> list[list[float]]:
                 done, _ = wait(pending, return_when=FIRST_COMPLETED)
                 for future in done:
                     idx = pending.pop(future)
-                    try:
-                        slots[idx] = future.result()
-                    except _EmbedAborted:
-                        if abort_event.is_set():
-                            continue
-                        raise
+                    slots[idx] = future.result()
                     if next_idx < len(batches):
                         pending[
                             executor.submit(

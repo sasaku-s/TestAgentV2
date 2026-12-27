@@ -39,6 +39,40 @@ class BrowserAPI(unittest.TestCase):
         self.assertTrue(json.loads(self.post("online", enabled=True))["online"])
         self.post("online", enabled=False)
 
+    def test_stop_wait_then_resume(self):
+        """用真实本机 HTTP 流验证等待票据和 checkpoint 恢复。"""
+        from unittest.mock import patch
+
+        req = Request(
+            self.server.origin + "/chat",
+            data=json.dumps({"thread": "retry", "user": "demo", "text": "go"}).encode(),
+            headers={"Origin": self.server.origin, "X-TestAgent": "1"},
+        )
+        with (
+            patch.object(Fake, "stream", side_effect=TimeoutError()),
+            patch("agent_core.retry.delay_for", return_value=10),
+            build_opener(ProxyHandler({})).open(req, timeout=5) as response,
+        ):
+            events = []
+            for line in response:
+                event = json.loads(line)
+                events.append(event)
+                if event["kind"] == "request_wait":
+                    ticket = event["ticket"]
+                    self.assertFalse(
+                        json.loads(
+                            self.post("cancel-wait", thread="other", ticket=ticket)
+                        )["cancelled"]
+                    )
+                    self.assertTrue(
+                        json.loads(
+                            self.post("cancel-wait", thread="retry", ticket=ticket)
+                        )["cancelled"]
+                    )
+            self.assertEqual(events[-1]["error"], "cancelled")
+        self.assertIn(b"turn_completed", self.post("retry", thread="retry"))
+        self.assertFalse(json.loads(self.post("state", thread="retry"))["active"])
+
     def test_origin(self):
         with self.assertRaises(HTTPError) as caught:
             self.post("state", origin="https://invalid.example")

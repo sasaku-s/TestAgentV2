@@ -242,7 +242,7 @@ function display(msg) {
   if (msg.role === "tool") {
     activity.update(node, {
       name: msg.text,
-      kind: msg.status === "success" ? "tool_succeeded" : "tool_failed",
+      kind: msg.cached ? "tool_cached" : msg.status === "success" ? "tool_succeeded" : "tool_failed",
       elapsed_ms: msg.ms,
     });
     return node;
@@ -355,6 +355,37 @@ async function load() {
   resize();
   scroll();
 }
+// 仅停止当前等待。已经提交的工具结果保留，继续执行由用户决定。
+function waitPanel(output, e) {
+  const box = document.createElement("div");
+  box.className = "tool";
+  box.setAttribute("role", "status");
+  output.before(box);
+  const label = el(box, "span");
+  const until = Date.now() + e.seconds * 1000;
+  const update = () => {
+    const seconds = Math.max(0, Math.ceil((until - Date.now()) / 1000));
+    const title = e.reason === "capacity" ? "等待可用额度" :
+      (e.reason === "rate_limit" ? "模型服务限流" : "服务暂时不可用") +
+      " · 重试 " + e.attempt + "/" + e.maximum;
+    label.textContent = title + " · " + seconds + " 秒 ";
+  };
+  update();
+  const timer = setInterval(update, 500);
+  btn(box, "停止等待", () => api("cancel-wait", { ticket: e.ticket }), "mini");
+  return () => { clearInterval(timer); box.remove(); };
+}
+
+const failures = {
+  auth: "请核对模型地址、密钥和访问权限。",
+  quota: "服务额度不足，请检查账户余额。",
+  rate_limit: "服务仍在限流，稍后可继续执行。",
+  wait_budget: "等待超出本轮预算，稍后可继续执行。",
+  cancelled: "已停止等待，任务进度已保存。",
+  network: "网络请求中断，请检查连接后继续。",
+  invalid_request: "模型请求参数有误，请核对模型配置。",
+};
+
 async function run(action, data) {
   if (busy) return;
   busy = true;
@@ -369,6 +400,7 @@ async function run(action, data) {
   resize();
   let output = el($("log"), "div", "正在思考…", "ai"),
     answer = "";
+  let finishWait = () => {};
   scroll();
   try {
     const trace = activity.live(output);
@@ -380,21 +412,28 @@ async function run(action, data) {
       buffer = lines.pop();
       for (const line of lines) {
         const e = JSON.parse(line);
+        if (e.kind === "request_wait") {
+          finishWait();
+          finishWait = waitPanel(output, e);
+        }
+        if (e.kind === "wait_finished") finishWait();
+        if (e.kind === "no_progress") note("重复查询未获得新信息，将根据已有结果回答。");
         if (e.kind === "text_delta") {
           answer += e.text;
           output.textContent = answer;
         }
         if (e.kind.startsWith("tool_")) trace(e);
-        if (e.kind === "tool_started") {
+        if (e.kind === "tool_started" || e.kind === "tool_cached") {
           output.textContent = "处理中…";
           answer = "";
         }
-        if (e.kind === "turn_failed") note("回复中断，请检查模型配置或重试。");
+        if (e.kind === "turn_failed") note(failures[e.error] || "回复中断，请检查模型配置或重试。");
         if (e.kind === "tool_failed") note("工具执行未完成：" + e.name);
       }
       scroll();
     }
   } finally {
+    finishWait();
     busy = false;
     await load();
   }
