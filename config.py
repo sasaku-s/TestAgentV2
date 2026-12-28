@@ -122,6 +122,16 @@ else:
 
 # 统一收口运行时目录：换库时向量库、会话存档、联网状态、上传/导出文件全部物理隔离
 DATA_DIR: Path = STORAGE_DIR
+# Only explicitly shared records live outside the workspace.
+GLOBAL_MEMORY_DIR = Path(
+    os.environ.get("V2_GLOBAL_MEMORY_DIR")
+    or (
+        STORAGE_DIR / "shared"
+        if os.environ.get("TESTAGENT_V2_ISOLATED")
+        else PROJECT_DIR / "data" / "shared"
+    )
+)
+INPUT_TOKENS = int(os.environ.get("V2_INPUT_TOKENS", "16000"))
 UPLOAD_DIR: Path = STORAGE_DIR / "uploads"
 
 _env_chroma_dir = os.environ.get("V2_CHROMA_DIR", "").strip()

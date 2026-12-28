@@ -112,12 +112,28 @@ def main():
             wait()
             assert post("manage/library")["items"]
             print("PASS pause", flush=True)
+            post(
+                "manage/memory",
+                op="add",
+                type="profile",
+                scope="global",
+                content="模拟共享画像",
+            )
+            post("manage/memory", op="add", type="project", content="模拟项目甲")
             post("spaces/create", name="B")
             wait()
             assert not post("manage/library")["items"]
+            assert [r["content"] for r in post("manage/memory")["items"]] == [
+                "模拟共享画像"
+            ]
+            assert not post("manage/memory", op="policy", mode="manual", shared=False)[
+                "items"
+            ]
             post("spaces/switch", id=a)
             wait()
             assert post("manage/library")["items"]
+            assert len(post("manage/memory")["items"]) == 2
+            print("PASS scoped memory", flush=True)
             post("spaces/detach", id=item["id"])
             wait()
             assert not post("manage/library")["items"]

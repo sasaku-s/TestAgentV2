@@ -33,7 +33,7 @@ class Replay:
             yield AIMessageChunk(content=step)
 
     def invoke(self, messages):
-        return AIMessage(content="摘要")
+        return AIMessage(content='{"summary":"摘要"}')
 
 
 class Tests(unittest.TestCase):

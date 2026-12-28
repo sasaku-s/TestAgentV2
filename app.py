@@ -1,6 +1,6 @@
 import config as cfg
 from shared.sync import Sync
-from agent_core import Agent, openai_model
+from agent_core import Agent, Limits, openai_model
 from registry import Modules
 
 
@@ -44,6 +44,8 @@ class Application:
         self.agent = Agent(
             model,
             fast_model=fast,
+            limits=Limits(input_tokens=cfg.INPUT_TOKENS),
+            organizers=[m.organizer for m in entries if m.organizer],
             db=db or cfg.DATA_DIR / "chat.db",
             tools=[t for m in entries for t in m.tools] + list(extra_tools),
             recalls=[m.recall for m in entries if m.recall],

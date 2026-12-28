@@ -33,6 +33,19 @@ def manage(action, app, s, data):
         if not query or len(query) > 1000:
             raise InvalidSettings("请填写 1 至 1000 字的问题。")
         return {"hits": services["retrieval"](query, data.get("source"))}
+    if action == "/manage/propose":
+        if data.get("confirm") is not True:
+            raise InvalidSettings("请先确认整理当前对话。")
+        # Use only archived user text from this exact session, never browser-provided excerpts.
+        rows = app.agent.store.execute(
+            "SELECT seq,rid,body FROM turns WHERE sid=? ORDER BY seq DESC LIMIT 4",
+            (s.key,),
+        )
+        sources = {
+            i: (rid, str(json.loads(body)[0]["data"]["content"]))
+            for i, rid, body in reversed(rows)
+        }
+        return {"added": services["memory_proposals"](s, sources)}
     if action == "/manage/memory":
         result = services["memory_manager"](s, data)
         # Resolve evidence by scoped turn ID. Do not duplicate entire user messages in Chroma.

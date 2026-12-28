@@ -40,7 +40,9 @@ def build_graph(model, registry, context, store, limits):
         scope = Session(**state["scope"])
         schemas = [
             schema
-            for schema, item in zip(registry.schemas, registry.items.values())
+            for schema, item in zip(
+                registry.schemas, registry.items.values(), strict=True
+            )
             if item.visible(scope)
         ]
         summarize = stalled(state["messages"])
@@ -48,7 +50,8 @@ def build_graph(model, registry, context, store, limits):
             schemas = []
             emit(Event("no_progress", {}))
         bound = model.bind_tools(schemas) if schemas else model
-        prompt = context.build(Session(**state["scope"]), state["messages"], schemas)
+        report = {}
+        prompt = context.build(scope, state["messages"], schemas, report)
         if summarize:
             prompt[0] = prompt[0].model_copy(
                 update={
@@ -82,6 +85,7 @@ def build_graph(model, registry, context, store, limits):
             **measure(reply, time.monotonic() - tick),
             **stats,
         }
+        reply.response_metadata["context_report"] = report
         calls = reply.tool_calls
         if summarize and calls:
             return {"stop": "no_progress"}
@@ -125,7 +129,13 @@ def build_graph(model, registry, context, store, limits):
         }
 
     def execute(state):
-        return execute_batch(state, registry, limits, get_stream_writer())
+        result = execute_batch(state, registry, limits, get_stream_writer())
+        if any(
+            (m.artifact or {}).get("barrier")
+            for m in result["messages"][len(state["messages"]) :]
+        ):
+            context.release(Session(**state["scope"]))
+        return result
 
     def finish(state):
         messages = state["messages"]
@@ -134,6 +144,11 @@ def build_graph(model, registry, context, store, limits):
                 AIMessage(content="已停止本轮执行，请核对已完成的步骤。")
             ]
         metrics = totals(messages, state["spent"])
+        metrics["contexts"] = [
+            m.response_metadata["context_report"]
+            for m in messages
+            if "context_report" in m.response_metadata
+        ]
         messages[-1].response_metadata["turn_metrics"] = metrics
         get_stream_writer()(Event("turn_metrics", metrics))
         store.archive(Session(**state["scope"]), state["rid"], messages)

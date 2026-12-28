@@ -3,22 +3,21 @@
 独立集合专门存放跨会话的用户个人事实与偏好：
 - 新记忆采用稳定 UUID，保留旧版记录 ID，按用户和正文去重
 - 每次查询 / 删除 / 清空都强制带 where={"user_id": user_id}，严格多租户隔离
-- 写入前支持语义冲突消解（ADD / UPDATE / DELETE / NONE），异常时降级为追加写入
+- 写入前检查语义冲突。更新与删除建议交给用户核对，模型无权直接覆盖旧记录
 """
 
-from threading import RLock
-from agent_core.tools import turn_origin
-from shared.embedder import lexical
-import uuid
 import json
 import logging
 import re
 import time
+import uuid
 from pathlib import Path
+from threading import RLock
 
 import chromadb
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from agent_core.tools import turn_origin
 from config import (
     CHROMA_DIR,
     EMBED_MODEL,
@@ -27,7 +26,7 @@ from config import (
     MEMORY_MAX_DISTANCE,
     MEMORY_TOP_K,
 )
-from shared.embedder import embed_docs, embed_query
+from shared.embedder import embed_docs, embed_query, lexical
 
 logger = logging.getLogger(__name__)
 COLLECTION_NAME = "agent_long_term_memory"
@@ -94,7 +93,9 @@ class ChromaMemoryStore:
         with self.lock:
             for col in [self._get_collection(), self._portable()]:
                 raw = col.get(where={"user_id": user_id})
-                for k, text, m in zip(raw["ids"], raw["documents"], raw["metadatas"]):
+                for k, text, m in zip(
+                    raw["ids"], raw["documents"], raw["metadatas"], strict=True
+                ):
                     records[k] = dict(
                         id=k,
                         content=text,
@@ -165,13 +166,21 @@ class ChromaMemoryStore:
                 ids=[key], metadatas=[{"active": active, "updated": int(time.time())}]
             )
 
-    def recall(self, user_id, query, k=MEMORY_TOP_K, max_distance=MEMORY_MAX_DISTANCE):
+    def recall(
+        self,
+        user_id,
+        query,
+        k=MEMORY_TOP_K,
+        max_distance=MEMORY_MAX_DISTANCE,
+        *,
+        query_vector=None,
+    ):
         with self.lock:
             entries = [r for r in self.entries(user_id) if r.get("active", True)]
             if not entries:
                 return []
             col = self._get_collection()
-            q = embed_query(query)
+            q = query_vector if query_vector is not None else embed_query(query)
             if col.metadata.get("embed_model") != EMBED_MODEL or any(
                 r["portable"] for r in entries
             ):
@@ -179,7 +188,9 @@ class ChromaMemoryStore:
                 missing = [r for r in entries if r["id"] not in self._cache]
                 if missing:
                     for r, vec in zip(
-                        missing, embed_docs([r["content"] for r in missing])
+                        missing,
+                        embed_docs([r["content"] for r in missing]),
+                        strict=True,
                     ):
                         self._cache[r["id"]] = vec
                 import numpy as np
@@ -189,7 +200,8 @@ class ChromaMemoryStore:
                     1e-10, np.linalg.norm(matrix, axis=1) * np.linalg.norm(q)
                 )
                 distances = {
-                    r["id"]: 1 - float(score) for r, score in zip(entries, sims)
+                    r["id"]: 1 - float(score)
+                    for r, score in zip(entries, sims, strict=True)
                 }
             else:
                 res = col.query(
@@ -198,7 +210,7 @@ class ChromaMemoryStore:
                     ids=[r["id"] for r in entries],
                     n_results=min(k, len(entries)),
                 )
-                distances = dict(zip(res["ids"][0], res["distances"][0]))
+                distances = dict(zip(res["ids"][0], res["distances"][0], strict=True))
             hits = [
                 dict(r, distance=round(distances[r["id"]], 4))
                 for r in entries
@@ -260,7 +272,6 @@ class ChromaMemoryStore:
             decision = _parse_judge_json(str(getattr(resp, "content", "")))
             action = str(decision.get("action", "ADD")).upper()
             target_id = decision.get("target_id")
-            merged = (decision.get("merged_content") or "").strip()
             logger.info(
                 "memory_judge user=%s action=%s target=%s", user_id, action, target_id
             )
@@ -268,18 +279,8 @@ class ChromaMemoryStore:
             if action == "NONE":
                 return f"长期记忆中已存在相同含义的记录，无需重复添加：{content}"
 
-            if action == "UPDATE" and target_id in valid_ids:
-                final_text = merged or content
-                with self.lock:
-                    target = self.find(user_id, target_id)
-                    if not target:
-                        return "记忆已变化，请重新核对。"
-                    self.save(user_id, final_text, kind, record=target)
-                return f"已更新 {user_id} 的长期记忆：{final_text}"
-
-            if action == "DELETE" and target_id in valid_ids:
-                self.delete(user_id=user_id, mem_id=target_id)
-                return f"已根据最新说明移除过期的长期记忆（id={target_id[:8]}）。"
+            if action in ("UPDATE", "DELETE") and target_id in valid_ids:
+                return "已有相似记忆，未覆盖或删除。请在记忆中心核对后手动修改。"
 
         except Exception as exc:
             logger.warning("memory judge failed: %s", type(exc).__name__)

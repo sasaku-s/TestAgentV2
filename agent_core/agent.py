@@ -23,12 +23,15 @@ class Agent:
         system_prompt="You are a helpful assistant.",
         providers=(),
         recalls=(),
+        organizers=(),
         memory=False,
         fast_model=None,
         summarize=True,
-        limits=Limits(),
+        limits=None,
         count_tokens=estimate,
     ):
+        if limits is None:
+            limits = Limits()
         self.store = Store(db)
         self.memory = Memory(self.store) if memory else None
         self.context = Context(
@@ -40,6 +43,7 @@ class Agent:
             (fast_model or model) if summarize else None,
             count_tokens,
             recalls=recalls,
+            organizers=organizers,
         )
         self.graph = build_graph(
             model, Registry(tools, self.store), self.context, self.store, limits
@@ -130,6 +134,8 @@ class Agent:
                     },
                 )
                 return
+            finally:
+                self.context.release(s)
             final = self.graph.get_state(config)
             if final.interrupts:
                 yield Event("tool_waiting_approval", self.status(s)["pending"])

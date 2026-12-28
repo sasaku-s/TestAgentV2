@@ -91,7 +91,7 @@ function btn(parent, text, fn, cls = "", sym = "") {
 }
 function show(title) {
   panel.replaceChildren();
-  document.querySelector("h2").textContent = title;
+  dialog.querySelector("h2").textContent = title;
   if (!dialog.open) dialog.showModal();
 }
 function note(text) {
@@ -345,13 +345,14 @@ function waitPanel(output, e) {
 }
 
 const failures = {
+  OverflowError:"输入超过应用总上限，未截断或发送。请调整 V2_INPUT_TOKENS 或缩短输入。",
   auth: "请核对模型地址、密钥和访问权限。",
   quota: "服务额度不足，请检查账户余额。",
   rate_limit: "服务仍在限流，稍后可继续执行。",
   wait_budget: "等待超出本轮预算，稍后可继续执行。",
   cancelled: "已停止等待，任务进度已保存。",
   network: "网络请求中断，请检查连接后继续。",
-  invalid_request: "模型请求参数有误，请核对模型配置。",
+  invalid_request: "模型拒绝请求，请检查模型参数和上下文长度。输入未被截断。",
 };
 
 async function run(action, data) {
@@ -406,7 +407,7 @@ async function run(action, data) {
     await load();
   }
 }
-$("send").onclick = () => safe(() => run("chat", { text: input.value.trim() }));
+$("send").onclick = () => safe(() => run("chat", { text: input.value }));
 $("online").onclick = () =>
   safe(async () => {
     const r = await api("online", { enabled: !state.online });

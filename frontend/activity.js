@@ -78,6 +78,7 @@ const activity = {
         " / " +
         rate,
     );
+    if (m.contexts?.length) btn(node,"查看上下文",()=>inspectContext(m),"mini");
     if (m.retries != null) {
       el(box, "div",
         "重试 " + m.retries + " 次 · 等待 " + duration(m.wait_ms) +
@@ -86,3 +87,37 @@ const activity = {
     }
   },
 };
+
+// Persist counts and references only. Resolve text under the current privacy settings.
+async function inspectContext(metrics) {
+  show("上下文与用量");
+  const view=el(panel,"div");
+  const steps=metrics.contexts;
+  const count=(key)=>steps.reduce((n,c)=>n+c[key],0);
+  el(view,"p","本轮自动检索 "+count("lookups")+" 次 · 复用 "+count("hits")+" 次 · 工具结果折叠 "+count("folded")+" 次");
+  el(view,"p","下方为各次模型请求的估算值，含消息格式开销。当前输入完整保留。");
+  const records=new Map();
+  if(steps.some(c=>c.references.length) && state.modules.includes("memory")){
+    try {
+      const result=await api("manage/memory");
+      if(result.enabled) for(const x of result.items) if(x.active && !x.review && x.state!=="archived") records.set(x.id,x);
+    } catch { el(view,"p","记忆详情暂不可用"); }
+  }
+  steps.forEach((c,index)=>{
+    const section=el(view,"details","","cfg");
+    section.open=index===steps.length-1;
+    el(section,"summary","第 "+(index+1)+" 次请求 · 约 "+c.estimated.toLocaleString()+" Tokens");
+    for(const [name,value] of [["系统说明",c.system],["工具定义",c.tools],...c.blocks,
+      ["近期对话",c.history],["当前输入",c.user],["本轮推理与工具消息",c.loop]]){
+      const row=el(section,"div","","line");
+      el(row,"span",name);
+      el(row,"b",value.toLocaleString());
+    }
+    if(c.skipped) el(section,"p","已跳过 "+c.skipped+" 个可选来源");
+    for(const ref of c.references){
+      const x=records.get(ref.id);
+      el(section,"p",ref.kind+" · "+(ref.scope==="global"?"全局":"本区")+" · 得分 "+ref.score+(ref.pinned?" · 已固定":""));
+      el(section,"div",x ? "当前内容 · "+x.content : "记录已不可用","quote");
+    }
+  });
+}

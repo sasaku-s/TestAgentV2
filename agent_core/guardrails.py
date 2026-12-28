@@ -14,7 +14,9 @@ class Limits:
     tool_chars: int = 6000
 
     def __post_init__(self):
-        if min(vars(self).values()) <= 0:
+        if self.input_tokens < 0 or any(
+            v <= 0 for k, v in vars(self).items() if k != "input_tokens"
+        ):
             raise ValueError("limits must be positive")
 
 

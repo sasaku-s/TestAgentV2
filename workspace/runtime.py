@@ -15,6 +15,7 @@ def prepare(file):
     key = data["active"]
     profile = data["items"][key]
     home = file.parent / key
+    os.environ["V2_GLOBAL_MEMORY_DIR"] = str(file.parent / "_shared")
     home.mkdir(parents=True, exist_ok=True)
     if key != "legacy":
         config = home / "profile.yaml"

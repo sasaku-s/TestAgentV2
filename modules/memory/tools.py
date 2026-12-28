@@ -2,8 +2,12 @@
 
 from langchain_core.tools import tool
 
+from agent_core import current_session
 from shared.identity import owner
 
+from .extractor import SECRET
+from .repository import Repository, lock
+from .retrieval import changed, selected
 from .store import get_memory_store
 
 
@@ -15,20 +19,31 @@ def recall_user_facts(
     按语义检索当前用户的长期记忆（个人背景、偏好、过往约定等）。
     注意：user_id 由系统自动注入，严格隔离不同用户。
     """
-    items = get_memory_store().recall(user_id=owner(), query=query)
+    items = selected(current_session(), query)
     if not items:
         return "没有找到与该问题相关的长期记忆。"
-    lines = [f"- [{m['kind']}] {m['content']}（距离：{m['distance']}）" for m in items]
+    lines = [
+        f"- [{m['kind']}] {m['content']}（状态：{m.get('state', 'active')}）"
+        for m in items
+    ]
     return "\n".join(lines)
 
 
 @tool
 def clear_my_memories() -> str:
     """
-    清空当前登录用户的全部长期记忆（高危操作，执行前会强制暂停等待人工确认，无需口头二次确认，直接调用本工具由系统 interrupt() 弹窗审批）。
+    清空当前用户在本工作区的长期记忆与候选，全局记忆保留（高危操作，执行前会强制暂停等待人工确认，无需口头二次确认，直接调用本工具由系统 interrupt() 弹窗审批）。
     """
-    deleted_count = get_memory_store().forget_all(user_id=owner())
-    return f"已清空当前用户的全部长期记忆（共删除 {deleted_count} 条）。"
+    with lock:
+        repo = Repository(current_session())
+        deleted_count = len(repo.records(False)) + get_memory_store().forget_all(
+            user_id=owner()
+        )
+        repo.clear_local()
+        changed()
+    return (
+        f"已清空本工作区的个人记忆及候选，全局记忆保留（共删除 {deleted_count} 条）。"
+    )
 
 
 def build_memory_tools(base_llm) -> list:
@@ -40,11 +55,22 @@ def build_memory_tools(base_llm) -> list:
         kind: str = "fact",
     ) -> str:
         """
-        为当前用户记住一条长期事实或偏好（若与已有记忆重复或冲突会自动去重/更新）。
+        为当前用户记住一条长期事实或偏好（仅写入当前工作区，冲突由用户核对）。
         注意：user_id 由系统自动注入，模型无需也不应填写。
         """
-        return get_memory_store().remember_smart(
-            user_id=owner(), content=content, kind=kind, llm=base_llm
+
+        if SECRET.search(content) or not content.strip() or len(content) > 2000:
+            return "涉及敏感信息或长度无效，未保存。"
+        repo = Repository(current_session())
+        if any(r["content"] == content for r in repo.records(repo.policy()["shared"])):
+            return "已有同一条记录，请在记忆中心核对。"
+        result = get_memory_store().remember_smart(
+            user_id=owner(),
+            content=content,
+            kind=kind if kind in ("fact", "preference", "habit") else "fact",
+            llm=base_llm,
         )
+        changed()
+        return result
 
     return [remember_user_fact, recall_user_facts, clear_my_memories]

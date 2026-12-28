@@ -23,6 +23,7 @@ class Module:
     services: dict = field(default_factory=dict)
     startup: object = None
     shutdown: object = None
+    organizer: object = None
 
 
 class Modules:

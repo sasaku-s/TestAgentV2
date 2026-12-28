@@ -1,5 +1,8 @@
 // Shared list/detail layout. All content from files and memories goes through textContent.
 const manager = (() => {
+  let policy = {};
+  const states = {active:"生效中", pending:"待办", completed:"已完成", deferred:"暂缓", archived:"已归档"};
+  const modes = {manual:"手动记忆", suggest:"智能建议", auto:"自动记忆"};
   let memory = false,
     selected = "",
     tab = 0,
@@ -26,7 +29,7 @@ const manager = (() => {
       ? (n / 1048576).toFixed(1) + " MB"
       : Math.ceil(n / 1024) + " KB";
   const typeName = (k) =>
-    ({ preference: "回答偏好", habit: "工作习惯", fact: "个人信息" })[k] || k;
+    ({ preference: "回答偏好", habit: "工作习惯", fact: "长期事实", profile:"用户画像", project:"项目记忆", episode:"情景记忆" })[k] || k;
   function close() {
     epoch++;
     clearTimeout(poll);
@@ -62,7 +65,7 @@ const manager = (() => {
     root.hidden = false;
     body.classList.add("managing");
     $(memory ? "memories" : "files").classList.add("chosen");
-    $("managerTitle").textContent = memory ? "长期记忆" : "知识库";
+    $("managerTitle").textContent = memory ? "记忆中心" : "知识库";
     $("managerInfo").textContent = memory
       ? "仅对 " + user + " 生效，跨会话保留。"
       : "共享资料 · 管理工作区文档、数据表与检索索引。";
@@ -97,13 +100,16 @@ const manager = (() => {
     quick.replaceChildren();
     if (memory) {
       enabled = result.enabled;
+      policy = {shared:result.shared, mode:result.mode};
+      action(bar, "策略 · " + modes[result.mode], settings, "outline");
       items = result.items.map((x) => ({
         ...x,
         key: x.id,
         title: x.content,
         subtitle: typeName(x.kind),
         date: x.updated || x.created_at,
-        status: x.active === false ? "已停用" : "已启用",
+        status: x.review ? "待确认" : x.active === false ? "已停用" :
+          ["episode","project"].includes(x.kind) ? states[x.state] : "已启用",
       }));
       action(
         bar,
@@ -111,18 +117,26 @@ const manager = (() => {
         () => change({ op: "preference", enabled: !enabled }),
         enabled ? "primary" : "outline",
       );
+      action(bar, "整理当前对话", async () => {
+        if (!confirm("调用快速模型整理当前对话最近四轮的用户输入？可能产生费用。结果仅进入待确认列表。")) return;
+        const result = await api("manage/propose", {confirm:true});
+        tab = 1;
+        $("filter").value = "";
+        await refresh();
+        note(result.added ? "新增 " + result.added + " 条建议" : "没有新的可用建议");
+      }, "outline");
       action(bar, "添加记忆", () => edit(), "solid", "plus");
       action(
         quick,
-        "清空记忆",
+        "清空本区",
         () => {
-          if (confirm("确认清空 " + user + " 的全部长期记忆？历史对话将保留。"))
+          if (confirm("确认清空 " + user + " 在当前工作区的全部记忆和候选？全局记忆及历史对话将保留。"))
             return change({ op: "clear", confirm: true });
         },
         "outline danger",
       );
       $("syncInfo").textContent = enabled
-        ? "只召回已启用的相关记忆。"
+        ? (policy.shared ? "本区可使用全局记忆。" : "本区已关闭全局记忆。") + " 待确认和已归档记录不参与召回。"
         : "已暂停记忆召回，现有记录和历史对话保留。";
     } else {
       searchable = result.search;
@@ -189,14 +203,13 @@ const manager = (() => {
   }
   function draw() {
     const categories = memory
-      ? ["全部", "回答偏好", "工作习惯", "已停用"]
+      ? ["全部", "待确认", "用户画像", "长期记忆", "项目记忆", "情景记忆", "全局", "已停用"]
       : ["全部", "文档", "表格", "需处理"];
     const match = (x, i) =>
       !i ||
       (memory
-        ? i === 3
-          ? x.active === false
-          : x.subtitle === categories[i]
+        ? [true, x.review, x.kind==="profile", ["fact","preference","habit"].includes(x.kind),
+           x.kind==="project", x.kind==="episode", x.scope==="global", x.active===false][i]
         : i === 3
           ? x.status !== "已索引"
           : x.kind === (i === 1 ? "doc" : "table"));
@@ -255,7 +268,7 @@ const manager = (() => {
       el(
         label,
         "small",
-        x.subtitle + (memory ? (x.manual ? " · 手动" : " · 对话") : ""),
+        x.subtitle + (memory ? (x.scope==="global" ? " · 全局" : " · 本区") + (x.pinned ? " · 已固定" : "") : ""),
       );
       status(row, x);
       el(row, "small", time(x.date));
@@ -282,9 +295,16 @@ const manager = (() => {
     if (memory) {
       line(
         "来源",
-        x.manual ? "手动维护" : x.thread ? "对话记录" : "旧版记录 · 来源未知",
+        x.external ? "其他工作区" : x.manual ? "手动维护" : x.thread ? "对话记录" : "旧版记录 · 来源未知",
       );
       line("最近更新", time(x.date));
+      line("范围",x.scope==="global" ? "当前用户的所有共享工作区" : "仅当前工作区");
+      line("重要度", Math.round(100*x.importance)+"%"+(x.pinned ? " · 已固定" : ""));
+      if (x.external) el(detail,"p","来源在其他工作区，切换回原工作区可核对。");
+      if (x.review) {
+        el(detail,"p","这条建议尚未参与召回。请核对原文和适用范围。");
+        action(detail,"确认保存",()=>change({op:"approve",id:x.id,confirm:true}),"solid");
+      }
       if (x.evidence) {
         el(detail, "h3", "原始依据");
         el(detail, "div", x.evidence, "quote");
@@ -301,7 +321,7 @@ const manager = (() => {
       el(
         detail,
         "p",
-        enabled && x.active !== false
+        enabled && !x.review && x.state!=="archived" && x.active !== false
           ? "与当前问题相关时，可作为个人偏好或背景提供给模型。"
           : "此条当前不会被召回。",
       );
@@ -309,9 +329,9 @@ const manager = (() => {
       btn(a, "编辑记忆", () => edit(x), "outline", "edit");
       action(
         a,
-        "忘记",
+        x.review ? "拒绝建议" : "忘记",
         () => {
-          if (confirm("忘记这条记忆？原有聊天记录保留。"))
+          if (confirm(x.scope==="global" ? "从所有工作区删除这条全局记忆？原有聊天记录保留。" : "忘记这条记忆？原有聊天记录保留。"))
             return change({ op: "delete", id: x.id, confirm: true });
         },
         "danger",
@@ -381,29 +401,69 @@ const manager = (() => {
     };
     select.onchange();
   }
+  function choice(label, values, value) {
+    const field = el(panel,"label",label,"field");
+    const select = el(field,"select");
+    for (const [key,text] of Object.entries(values)) select.add(new Option(text,key));
+    select.value=value;
+    return select;
+  }
+  function settings(){
+    show("记忆策略");
+    const mode = choice("后台提取",modes,policy.mode);
+    el(panel,"p","整理长对话摘要时提取用户原话。智能建议需确认。自动模式只追加普通事实、习惯和情景。手动模式关闭后台提取，仍可明确要求记住。");
+    const shared = choice("当前工作区的全局记忆", {yes:"允许查看与召回",no:"关闭共享"},policy.shared?"yes":"no");
+    el(panel,"p","关闭后隐藏全局记录。已写入的历史聊天和摘要仍保留。");
+    action(panel,"保存策略",async()=>{
+      await change({op:"policy",mode:mode.value,shared:shared.value==="yes"});
+      dialog.close();
+    },"primary");
+  }
   function edit(x) {
     show(x ? "编辑记忆" : "添加个人记忆");
     const memo = el(panel, "textarea");
     memo.value = x?.content || "";
     memo.placeholder = "希望助手记住什么？";
     memo.maxLength = 2000;
-    const kind = el(panel, "select");
+    const kind = el(el(panel,"label","分类","field"), "select");
     for (const key of new Set(
-      ["preference", "habit", "fact", x?.kind].filter(Boolean),
+      ["profile","preference", "habit", "fact","project","episode", x?.kind].filter(Boolean),
     ))
       kind.add(new Option(typeName(key), key));
     kind.value = x?.kind || "preference";
+    const scope = choice("生效范围",{workspace:"仅本工作区",global:"全局 · 共享到其他工作区"},x?.scope||"workspace");
+    const state = choice("项目或情景状态",states,x?.state||"active");
+    const pin = choice("固定到上下文",{no:"按相关性和类型召回",yes:"固定"},x?.pinned?"yes":"no");
+    const weight = el(el(panel,"label","重要度（0 至 100）","field"),"input");
+    weight.type="number";
+    weight.min=0;
+    weight.max=100;
+    weight.value=Math.round((x?.importance??.5)*100);
+    function adjust(){
+      const local = ["project","episode"].includes(kind.value);
+      state.parentElement.hidden=!local;
+      scope.disabled=local || !policy.shared || !!x?.review;
+      if(scope.disabled) scope.value="workspace";
+    }
+    kind.onchange=()=>{
+      if(!x && kind.value==="profile") scope.value="global";
+      adjust();
+    };
+    adjust();
     action(
       panel,
       "保存",
       async () => {
+        if(!weight.value || !weight.checkValidity()) return note("请填写 0 至 100 的整数");
+        if(scope.value==="global" && x?.scope!=="global" && !confirm("共享给当前用户的其他工作区？原始对话不会跨区展示。")) return;
         if (!memo.value.trim()) return note("请输入记忆内容");
         tab = 0;
         $("filter").value = "";
         await change({
           op: x ? "edit" : "add",
           id: x?.id,
-          type: kind.value,
+          type: kind.value, scope:scope.value, pinned:pin.value==="yes",
+          importance:Number(weight.value)/100, state:state.parentElement.hidden ? "active" : state.value,
           content: memo.value,
         });
         dialog.close();
