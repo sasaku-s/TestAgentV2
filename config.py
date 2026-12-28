@@ -81,7 +81,9 @@ else:
     _yaml_dirs = _WS_CFG.get("docs_dirs")
     if isinstance(_yaml_dirs, str):
         _raw_docs_dirs = [_yaml_dirs]
-    elif isinstance(_yaml_dirs, list) and _yaml_dirs:
+    elif isinstance(_yaml_dirs, list) and (
+        _yaml_dirs or os.environ.get("V2_DESKTOP_CATALOG")
+    ):
         _raw_docs_dirs = [str(d).strip() for d in _yaml_dirs if str(d).strip()]
     else:
         _raw_docs_dirs = ["./docs"]

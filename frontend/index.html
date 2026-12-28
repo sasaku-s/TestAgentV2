@@ -14,6 +14,8 @@
     <script defer src="/settings.js"></script>
     <script defer src="/ui.js"></script>
     <script defer src="/manage.js"></script>
+    <link rel="stylesheet" href="/workspace.css" />
+    <script defer src="/workspace.js"></script>
   </head>
   <body>
     <div id="shade"></div>
@@ -27,16 +29,19 @@
           title="搜索对话"
         ></button>
       </div>
+      <button id="spaceSwitch">工作区</button>
       <button class="new" data-icon="edit" id="new">发起新对话</button>
       <button data-icon="folder" id="files">知识库</button>
       <button id="memories" data-icon="bulb">长期记忆</button>
       <button data-icon="download" id="exports">导出文件</button>
+      <button data-icon="folder" id="workspaceBtn">工作区管理</button>
       <h3>最近对话</h3>
       <nav id="recent"></nav>
       <div class="bottom">
         <button data-icon="settings" id="settings">设置与偏好</button>
       </div>
     </aside>
+    <section id="workspace" hidden></section>
     <main>
       <header>
         <button class="icon menu" data-icon="menu" title="展开侧栏"></button

@@ -111,7 +111,7 @@ async function req(path, data = {}) {
   const r = await fetch("/" + path, {
     method: "POST",
     headers: { "Content-Type": "application/json", "X-TestAgent": "1" },
-    body: JSON.stringify({ user, thread, ...data }),
+    body: JSON.stringify({ user, thread, version: window.wsVersion, ...data }),
   });
   if (!r.ok) throw Error((await r.json()).error || "服务请求失败");
   return r;
@@ -147,6 +147,7 @@ $("theme").onclick = () => {
   localStorage.mode = body.classList.contains("dark") ? "dark" : "light";
 };
 function openThread(next) {
+  spaces.close();
   manager.close();
   if (busy) return note("请等待当前任务完成");
   thread = next;
@@ -268,41 +269,6 @@ function display(msg) {
   } else node.textContent = msg.text;
   return node;
 }
-function ideas() {
-  const root = $("ideas");
-  root.replaceChildren();
-  for (const [name, sym, color, start, cap] of [
-    [
-      "查找资料",
-      "book",
-      "#4786e9",
-      "请帮我从资料库查找并标明出处：",
-      "knowledge",
-    ],
-    [
-      "分析数据",
-      "chart",
-      "#1aa17c",
-      "请先列出可查询的数据表，帮我分析",
-      "database",
-    ],
-    ["帮我写作", "edit", "#ab68df", "请帮我起草一份"],
-    ["头脑风暴", "bulb", "#e89032", "请围绕这个主题提出三个不同的想法："],
-  ]) {
-    if (cap && !state.modules?.includes(cap)) continue;
-    btn(
-      root,
-      name,
-      () => {
-        input.value = start;
-        resize();
-        input.focus();
-      },
-      "",
-      sym,
-    ).style.setProperty("--ink", color);
-  }
-}
 async function load() {
   const ver = ++stamp;
   input.disabled = true;
@@ -321,12 +287,14 @@ async function load() {
   $("exports").hidden = !state.modules?.includes("export");
   $("upload").accept = (state.extensions || []).map((s) => "." + s).join(",");
   list($("recent"));
-  ideas();
   $("log").replaceChildren();
   (state.messages || []).forEach(display);
   const p = $("pending");
   p.replaceChildren();
   body.classList.toggle("empty", !state.messages?.length && !state.active);
+  if (state.emptyWorkspace) {
+    btn(p, "创建第一个工作区", () => $("spaceSwitch").click(), "primary");
+  }
   if (state.setup) {
     el(p, "div", "点击下方「配置模型」填写服务地址和密钥，保存后重启服务。");
   }
@@ -351,7 +319,7 @@ async function load() {
       }
     });
   }
-  input.disabled = !!(state.active || state.setup);
+  input.disabled = !!(state.active || state.setup || state.emptyWorkspace);
   resize();
   scroll();
 }
@@ -494,4 +462,3 @@ $("upload").onchange = () =>
     }
     if (!$("manager").hidden) await manager.refresh();
   });
-safe(load);

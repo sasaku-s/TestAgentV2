@@ -1,0 +1,20 @@
+body.workspaceMode main,body.workspaceMode #ideas,#ideas{display:none!important}
+#workspace{flex:1;min-width:0;overflow:auto}
+#spaceSwitch{background:var(--bg);margin:6px 0 14px;border-radius:15px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;display:block;text-align:left}
+.wsRoot{width:min(910px,92%);margin:42px auto 80px}
+.wsLine,.wsTabs,.wsCheck,.wsTypes{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.wsGrow{flex:1;min-width:100px;overflow-wrap:anywhere}
+.wsGrow div,.wsRoot p,.wsRoot small{color:var(--muted);font-size:14px;overflow-wrap:anywhere}
+.wsLine strong{font-size:21px;font-weight:550}
+.wsBanner,.wsRow{padding:18px;border-radius:18px;border:1px solid var(--line);margin:12px 0}
+.wsBanner{background:var(--side);border:none;margin:20px 0}
+.wsTabs{border-bottom:1px solid var(--line);margin:24px 0}
+.wsTabs button{border-radius:0;padding:10px;border-bottom:3px solid transparent}
+.wsTabs .selected{color:var(--blue);border-color:var(--blue)}
+.wsFolder{display:flex;padding:12px;background:var(--active);border-radius:15px;color:var(--blue)}
+.wsCheck{margin:14px 0;gap:6px;cursor:pointer}
+#panel .wsCheck input,.wsCheck input{width:16px;margin:0;height:16px;accent-color:var(--blue)}
+.wsRoot .field{display:block;margin:14px 0}
+.wsRoot .field input,.wsRoot select{display:block;width:100%;margin-top:6px;background:var(--side);color:var(--text);border:0;padding:12px;border-radius:12px;font:inherit}
+#panel{overflow-wrap:anywhere}
+@media(max-width:700px){.wsLine strong{font-size:17px}.wsRoot{margin-top:14px}.wsRow .wsGrow{flex-basis:65%}.wsLine button{padding:0 10px}.wsTabs{gap:0}}

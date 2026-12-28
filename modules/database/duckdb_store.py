@@ -247,7 +247,9 @@ class DuckDBTableStore:
     """基于 DuckDB 的本地 Excel/CSV 表格引擎（短连接 + 线程锁，避免 Windows 文件锁冲突）。"""
 
     def __init__(self, db_path: Path | None = None) -> None:
-        self.db_path = db_path or DUCKDB_PATH
+        from workspace.runtime import index_path
+
+        self.db_path = db_path or index_path(DUCKDB_PATH, "tables.duckdb")
         self._lock = threading.Lock()
 
     def _ensure_catalog(self, conn: duckdb.DuckDBPyConnection) -> None:
@@ -277,6 +279,11 @@ class DuckDBTableStore:
     def _collect_tabular_files(self) -> list[tuple[str, Path]]:
         files: list[tuple[str, Path]] = []
         scan_groups: list[tuple[Path, list[Path], str, bool]] = []
+        from workspace import runtime, scanner
+
+        if runtime.profile:
+            mounted = scanner.sources(runtime.profile["mounts"], TABULAR_EXTS)
+            files.extend(mounted)
         multi_roots = len(DOCS_DIRS) > 1
         for root_dir in DOCS_DIRS:
             if not root_dir.exists():
@@ -377,6 +384,9 @@ class DuckDBTableStore:
 
                     if (
                         rel_path != force
+                        and not (
+                            force and force.endswith("/") and rel_path.startswith(force)
+                        )
                         and rel_path in existing_by_source
                         and existing_by_source[rel_path]["hash"] == file_hash
                     ):

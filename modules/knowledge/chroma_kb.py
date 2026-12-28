@@ -374,7 +374,9 @@ class ChromaDocumentStore:
     def __init__(self, chroma_dir: Path | None = None) -> None:
         self.collection_name = None
         self.schema_cards = None
-        self.chroma_dir = chroma_dir or CHROMA_DIR
+        from workspace.runtime import index_path
+
+        self.chroma_dir = chroma_dir or index_path(CHROMA_DIR, "knowledge")
         self._client: chromadb.PersistentClient | None = None
         self._bm25_cache: dict | None = None
         # 客户端冷启动双重检查锁：防止多线程并发创建多个 PersistentClient
@@ -418,6 +420,11 @@ class ChromaDocumentStore:
 
     def sources(self):
         scan_groups: list[tuple[Path, list[Path], str, bool]] = []
+        from workspace import runtime, scanner
+
+        if runtime.profile:
+            mounted = scanner.sources(runtime.profile["mounts"], DOC_TEXT_EXTS)
+            yield from mounted
         multi_roots = len(DOCS_DIRS) > 1
         for root_dir in DOCS_DIRS:
             if not root_dir.exists():
@@ -497,6 +504,9 @@ class ChromaDocumentStore:
                 )
                 if (
                     rel_path != force
+                    and not (
+                        force and force.endswith("/") and rel_path.startswith(force)
+                    )
                     and rel_path in old_by_source
                     and old_by_source[rel_path]["hash"] == file_hash
                     and old_by_source[rel_path].get("profile") == CHUNK_PROFILE

@@ -3,6 +3,7 @@
 import base64
 import json
 import sys
+import os
 import threading
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -10,6 +11,11 @@ from pathlib import Path
 from urllib.parse import quote
 
 from markdown_it import MarkdownIt
+
+from workspace import runtime
+
+if __name__ == "__main__" and "--worker" in sys.argv:
+    runtime.prepare(Path(os.environ["V2_DESKTOP_CATALOG"]))
 
 import config
 from agent_core import Session
@@ -137,6 +143,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path not in (
+            "/workspace.js",
+            "/workspace.css",
             "/manage.js",
             "/manage.css",
             "/activity.js",
@@ -169,9 +177,41 @@ class Handler(BaseHTTPRequestHandler):
             size = int(self.headers.get("Content-Length", 0))
             if not 0 < size <= 30 * 1024 * 1024:
                 return self.send({"error": "请求过大，请分批处理。"}, 413)
-            data = json.loads(self.rfile.read(size))
+            raw = self.rfile.read(size)
+            data = json.loads(raw)
+            if getattr(self.server, "host", None):
+                try:
+                    return self.server.host.handle(self, data, raw)
+                except (ValueError, OSError, KeyError) as exc:
+                    text = (
+                        str(exc)
+                        if type(exc) is ValueError or isinstance(exc, InvalidSettings)
+                        else "操作失败，请核对配置、路径与目录权限。"
+                    )
+                    return self.send({"error": text}, 400)
             s = Session(data["user"], data["thread"])
             app = self.server.app
+            if self.path == "/workspace-status" and app and runtime.profile:
+                return self.send(self.server.monitor.status())
+            if (
+                runtime.profile
+                and app
+                and app.index.state["status"] in ("running", "partial")
+                and (runtime.profile["mounts"] or runtime.profile.get("managed"))
+                and self.path
+                in (
+                    "/chat",
+                    "/retry",
+                    "/resume",
+                    "/manage/search",
+                    "/manage/preview",
+                    "/manage/library",
+                    "/files",
+                )
+            ):
+                return self.send(
+                    {"error": "索引尚未就绪，请检查工作区同步记录后重试。"}, 409
+                )
             if self.path.startswith("/manage/"):
                 return self.send(manage(self.path, app, s, data))
             if app is None:
@@ -180,6 +220,20 @@ class Handler(BaseHTTPRequestHandler):
             mods = app.modules
             services = mods.services
             action = self.path
+            if action == "/workspace-sync":
+                target = data.get("mount")
+                if target and not any(
+                    m["enabled"] and m["id"] == target
+                    for m in runtime.profile["mounts"]
+                ):
+                    return self.send({"error": "目录未启用"}, 400)
+                if app.index.state["status"] == "running":
+                    return self.send({"error": "同步中"}, 409)
+                app.index.state = {"status": "running"}
+                app.index.pool.submit(
+                    app.index.run, ("mounts/" + target + "/") if target else None
+                )
+                return self.send({"started": True})
             if action == "/state":
                 return self.send(view(app, s))
             if action == "/files":
@@ -267,11 +321,23 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main():
-    app = Application() if config.LLM_API_KEY else None
+    from workspace.host import Host
+
+    host = (
+        None
+        if runtime.profile is not None or os.environ.get("TESTAGENT_V2_ISOLATED")
+        else Host(config)
+    )
+    app = Application() if not host and config.LLM_API_KEY else None
+    monitor_task = None
     try:
         if app:
             app.index.start()
         with LocalServer(app) as server:
+            server.host = host
+            if app and runtime.profile:
+                monitor_task = runtime.Monitor(app.index)
+                server.monitor = monitor_task
             print("READY " + server.origin, flush=True)
             if "--managed" in sys.argv:
 
@@ -284,6 +350,10 @@ def main():
                 webbrowser.open(server.origin)
             server.serve_forever(poll_interval=0.2)
     finally:
+        if host:
+            host.close()
+        if monitor_task:
+            monitor_task.close()
         if app:
             app.close()
 
