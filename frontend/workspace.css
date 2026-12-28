@@ -26,3 +26,35 @@ dialog.onboarding{width:min(540px,94vw)}
 .onboarding .setupGroup{padding:14px 0;border-bottom:1px solid var(--line)}
 .onboarding select{width:100%;padding:11px;margin-top:10px;background:var(--side);color:var(--text);font:inherit;border:0;border-radius:12px}
 .onboarding .wsLine{justify-content:space-between;margin-top:14px}
+
+/* 路径与选择动作并排，在窄屏上改为上下排列。 */
+#panel:has(.folderPath) { max-height: calc(100dvh - 176px); }
+.folderPath {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.folderPath .field {
+  flex: 1;
+  min-width: 0;
+}
+#panel .folderPath input { margin-bottom: 0; height: 44px; }
+.folderBrowse {
+  height: 44px;
+  min-width: 135px;
+  background: #1559bd;
+  color: #fff;
+  border-radius: 14px;
+  font-weight: 600;
+  gap: 8px;
+}
+.folderBrowse:hover { background: #104697; }
+body.dark .folderBrowse { background: #abcaff; color: #082e60; }
+body.dark .folderBrowse:hover { background: #c6dcff; }
+.folderBrowse:focus-visible { outline-offset: 3px; }
+.folderBrowse:disabled { opacity: .8; cursor: progress; }
+@media (max-width: 480px) {
+  .folderPath { flex-direction: column; align-items: stretch; }
+  .folderBrowse { width: 100%; }
+}

@@ -10,22 +10,7 @@ import threading
 from contextlib import contextmanager
 from uuid import uuid4
 from .catalog import Catalog, save
-
-
-def pick():
-    # 独立 Tk 进程，避免把 GUI 事件循环放到 HTTP 工作线程。
-    command = """import tkinter as tk
-from tkinter.filedialog import askdirectory
-root=tk.Tk()
-root.withdraw()
-root.attributes('-topmost',True)
-print(askdirectory(parent=root,mustexist=True,title='选择资料目录'))
-root.destroy()"""
-    return subprocess.check_output(
-        [sys.executable, "-X", "utf8", "-c", command],
-        encoding="utf8",
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    ).strip()
+from .picker import FolderPicker
 
 
 def drain(pipe):
@@ -37,6 +22,7 @@ def drain(pipe):
 class Host:
     def __init__(self, cfg):
         self.cfg = cfg
+        self.picker = FolderPicker()
         self.lock = threading.RLock()
         self.busy = 0
         self.version = uuid4().hex
@@ -120,9 +106,13 @@ class Host:
                 result = onboarding.create(d["values"])
                 self.close()
                 return h.send(result)
+        if action == "/spaces/prepare-picker":
+            self.check(d.get("version"))
+            self.picker.prepare()
+            return h.send({})
         if action == "/spaces/pick":
             self.check(d.get("version"))
-            return h.send(dict(path=pick()))
+            return h.send(dict(path=self.picker.pick()))
         if action == "/spaces/open":
             # 仅允许打开当前已登记的本地目录，不接收任意命令或文件名。
             from pathlib import Path

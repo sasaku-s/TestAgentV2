@@ -48,19 +48,37 @@ const spaces = (() => {
   }
   function mount(m={}){
     show(m.id?"目录规则":"挂载文件夹");
-    const path=field(panel,"本地绝对路径",m.path);
-    const name=field(panel,"显示名称（可选）",m.name);
-    btn(panel,"选择文件夹",async()=>{
-      const picked=(await call("pick")).path;
-      if(picked)path.value=picked;
-    },"mini");
+    const row = el(panel, "div", "", "folderPath");
+    const path = field(row, "本地绝对路径", m.path);
+    path.placeholder = "粘贴路径或选择文件夹";
+    const name = field(panel, "显示名称（可选）", m.name);
+    const leaf = (value) => value.split(/[\\/]/).filter(Boolean).pop() || "";
+    // 预热失败不影响粘贴路径；点击时仍会尝试重新启动选择器。
+    call("prepare-picker").catch(() => {});
+    const browse = btn(row, "选择文件夹", async () => {
+      const label = browse.querySelector("span");
+      browse.disabled = preview.disabled = true;
+      label.textContent = "正在打开…";
+      browse.setAttribute("aria-busy", "true");
+      try {
+        const { path: picked } = await call("pick");
+        if (!picked || !path.isConnected || !dialog.open) return;
+        if (!name.value.trim() || name.value === leaf(path.value))
+          name.value = leaf(picked);
+        path.value = picked;
+      } finally {
+        browse.disabled = preview.disabled = false;
+        label.textContent = "选择文件夹";
+        browse.removeAttribute("aria-busy");
+      }
+    }, "folderBrowse", "folder");
     const deep=check(panel,"包含子目录",m.deep??true);
     const hidden=check(panel,"忽略隐藏文件和目录",m.hidden??true);
     const types=el(panel,"div","","wsTypes");
     const ext=["md","txt","pdf","docx","csv","xlsx"].map(x=>[x,check(types,x,m.types?.includes(x)??true)]);
     const exclude=field(panel,"排除规则（分号分隔，如 *.bak;私人/*）",m.exclude);
     el(panel,"p","始终跳过链接、.git、.obsidian、临时文件和依赖目录。只读取本机文件。");
-    btn(panel,"预览扫描范围",async()=>{
+    const preview = btn(panel,"预览扫描范围",async()=>{
       const d={id:m.id,path:path.value,name:name.value,deep:deep.checked,hidden:hidden.checked,exclude:exclude.value,types:ext.filter(x=>x[1].checked).map(x=>x[0])};
       const r=await call("preview",d);
       show("确认挂载");

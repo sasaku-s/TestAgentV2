@@ -344,6 +344,8 @@ def main():
 
                 def monitor():
                     sys.stdin.readline()
+                    if host:
+                        host.picker.close()
                     server.shutdown()
 
                 threading.Thread(target=monitor, daemon=True).start()
@@ -352,6 +354,7 @@ def main():
             server.serve_forever(poll_interval=0.2)
     finally:
         if host:
+            host.picker.close()
             host.close()
         if monitor_task:
             monitor_task.close()
