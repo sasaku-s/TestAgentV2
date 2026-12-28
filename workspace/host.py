@@ -109,6 +109,17 @@ class Host:
 
     def handle(self, h, d, raw):
         action = h.path
+        if action in ("/setup/status", "/setup/create"):
+            from shared import onboarding
+
+            if action == "/setup/status":
+                return h.send(onboarding.status())
+            with self.lock:
+                if self.busy:
+                    raise ValueError("请等待工作区请求完成。")
+                result = onboarding.create(d["values"])
+                self.close()
+                return h.send(result)
         if action == "/spaces/pick":
             self.check(d.get("version"))
             return h.send(dict(path=pick()))

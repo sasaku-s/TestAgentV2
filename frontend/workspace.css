@@ -18,3 +18,11 @@ body.workspaceMode main,body.workspaceMode #ideas,#ideas{display:none!important}
 .wsRoot .field input,.wsRoot select{display:block;width:100%;margin-top:6px;background:var(--side);color:var(--text);border:0;padding:12px;border-radius:12px;font:inherit}
 #panel{overflow-wrap:anywhere}
 @media(max-width:700px){.wsLine strong{font-size:17px}.wsRoot{margin-top:14px}.wsRow .wsGrow{flex-basis:65%}.wsLine button{padding:0 10px}.wsTabs{gap:0}}
+
+dialog.onboarding{width:min(540px,94vw)}
+.onboarding .modeOption{width:100%;height:auto;padding:15px;margin:12px 0;align-items:flex-start;flex-direction:column;white-space:normal;text-align:left;border:1px solid var(--line);border-radius:16px}
+.onboarding small{color:var(--muted);font-size:13px}
+.onboarding .modeOption[aria-pressed=true]{background:var(--side);border-color:var(--blue);color:var(--blue)}
+.onboarding .setupGroup{padding:14px 0;border-bottom:1px solid var(--line)}
+.onboarding select{width:100%;padding:11px;margin-top:10px;background:var(--side);color:var(--text);font:inherit;border:0;border-radius:12px}
+.onboarding .wsLine{justify-content:space-between;margin-top:14px}

@@ -74,10 +74,21 @@ class Launcher:Form {
         if(line!=null&&line.StartsWith("READY ")&&Uri.TryCreate(line.Substring(6),UriKind.Absolute,out u)&&u.Scheme=="http"&&u.Host=="127.0.0.1")return u.GetLeftPart(UriPartial.Authority);
         return null;
     }
-    void StartServer(){
-        if(server!=null)return;
-        if(!File.Exists(Python)||!File.Exists(Path.Combine(Root,"desktop.py"))){
-            Idle("启动文件不完整","将 EXE 放在项目根目录，并检查 .venv 和 desktop.py。");return;}
+    bool checking;
+    async void StartServer(){
+        if(server!=null||checking)return;
+        checking=true;
+        state.Text="正在检查 Python 与项目依赖…";
+        open.Enabled=power.Enabled=false;
+        string issue=await System.Threading.Tasks.Task.Run(()=>EnvironmentCheck.Diagnose(Python));
+        if(IsDisposed)return;
+        checking=false;
+        if(issue!=""){
+            Idle("需要准备运行环境","完成安装后，点击重新检测。");
+            power.Text="重新检测";
+            EnvironmentCheck.Explain(this,issue);
+            return;
+        }
         state.Text="正在启动本地服务…";detail.Text="准备就绪后将自动打开浏览器。";
         open.Enabled=false;power.Enabled=true;power.Text="停止服务";
         try{
@@ -114,6 +125,11 @@ class Launcher:Form {
         }
     }
     [STAThread] static int Main(string[] args){
+        if(args.Length==1&&args[0]=="--diagnose"){
+            string result=EnvironmentCheck.Diagnose(Python);
+            using(var stream=Console.OpenStandardOutput()){var bytes=Encoding.UTF8.GetBytes(result);stream.Write(bytes,0,bytes.Length);}
+            return result==""?0:1;
+        }
         if(args.Length==1&&args[0]=="--check"){try{return Check();}catch{return 6;}}
         bool first;
         using(activate=new EventWaitHandle(false,EventResetMode.AutoReset,"Local\\TestAgentV2Launcher",out first)){

@@ -46,7 +46,7 @@ def endpoint(value):
     return value.rstrip("/")
 
 
-def settings(changes=None, path=None):
+def settings(changes=None, path=None, *, create_only=False):
     if path is None:
         path = (
             config.DATA_DIR
@@ -54,6 +54,8 @@ def settings(changes=None, path=None):
             else config.PROJECT_DIR
         ) / ".env"
     with _lock:
+        if create_only and os.path.lexists(path):
+            raise InvalidSettings("检测到已有 .env，未覆盖。请重新启动以沿用该配置。")
         raw = path.read_bytes() if path.exists() else b""
         parts = list(parse_stream(io.StringIO(raw.decode("utf-8-sig"))))
         saved = {}
@@ -136,7 +138,19 @@ def settings(changes=None, path=None):
         try:
             if (path.read_bytes() if path.exists() else b"") != raw:
                 raise InvalidSettings("配置已变化，请重新打开。")
-            os.replace(tmp.name, path)
+            if create_only:
+                # Windows 的 rename 在目标已存在时失败。其他平台用硬链接保证同样语义。
+                try:
+                    if os.name == "nt":
+                        os.rename(tmp.name, path)
+                    else:
+                        os.link(tmp.name, path)
+                except FileExistsError:
+                    raise InvalidSettings(
+                        "已有 .env，原文件已保留，请重新启动。"
+                    ) from None
+            else:
+                os.replace(tmp.name, path)
         finally:
             if os.path.exists(tmp.name):
                 os.unlink(tmp.name)

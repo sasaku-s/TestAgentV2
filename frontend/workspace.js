@@ -186,4 +186,8 @@ const spaces = (() => {
   }
   return {init,close};
 })();
-safe(spaces.init);
+safe(async () => {
+  const setup = await api("setup/status");
+  if (setup.needed) return onboarding(setup);
+  await spaces.init();
+});

@@ -144,6 +144,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path not in (
             "/workspace.js",
+            "/onboarding.js",
             "/workspace.css",
             "/manage.js",
             "/manage.css",

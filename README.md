@@ -31,13 +31,17 @@ git clone https://github.com/sasaku-s/TestAgentV2.git
 Set-Location TestAgentV2
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.lock
-if (-not (Test-Path .env)) { Copy-Item .env.example .env }
-notepad .env
 ```
 
-### 2. 配置模型
+### 2. 首次启动向导（v2.1.2）
 
-在 `.env` 填写 `LLM_API_KEY`、`LLM_BASE_URL`、`LLM_MODEL`，可选填 `FAST_LLM_MODEL`。确认密钥和地址属于同一服务商。默认检索使用本地 ONNX 模型，首次使用前执行一次下载。
+双击 `TestAgentV2.exe`。启动器检查 Python、项目虚拟环境、基础包版本及 Tk / SQLite，缺少依赖时会给出安装提示。安装完成后点击重新检测。检查不会自动安装软件。
+
+若项目根目录已有 `.env`，启动时直接沿用，即使是空文件也不会触发创建。若要使用自己的配置，在启动前放入与 EXE 同级的目录。已有配置有问题时请手动检查，或在设置与偏好中主动修改。
+
+没有 `.env` 时可以选择全 API、混合或自定义模式。向导只校验格式，不测试在线服务。使用全 API 模式需分别填写对话、向量和重排服务地址、模型名与密钥。混合模式使用对话 API 及本地 ONNX 推理。自定义模式可以单独选择向量与重排方式。选用本地 Sentence Transformers 时请另装 `requirements-local.txt`。
+
+使用本地 ONNX 前先下载权重，纯 API 用户跳过这一步。
 
 ```powershell
 .\.venv\Scripts\python.exe install_models.py
