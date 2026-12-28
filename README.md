@@ -2,6 +2,8 @@
 
 **用自然语言检索文档、查询表格，并把结果导出成报告。** TestAgentV2 是一个在本机运行的 Python 桌面助手。大模型根据对话选择工具，程序负责权限检查、执行和回传结果。你可以展开调用记录，查看回答用到了哪些资料和工具。
 
+**[下载 Windows 干净分发包 · v2.1.2](https://github.com/sasaku-s/TestAgentV2/releases/download/v2.1.2/TestAgentV2-v2.1.2-clean.zip)** · [发布说明与校验值](https://github.com/sasaku-s/TestAgentV2/releases/tag/v2.1.2)
+
 [快速开始](#快速开始) · [功能开关](#功能开关) · [新增模块](#新增模块) · [MIT 许可](LICENSE)
 
 ![TestAgentV2 桌面对话界面，使用模拟资料](preview/chat.png)
@@ -20,11 +22,15 @@
 
 ## 快速开始
 
-推荐 Windows、Python 3.12 和 Git。请准备支持 OpenAI 兼容 Chat Completions、流式工具调用及 `finish_reason` 的模型服务。启动器依赖项目目录和虚拟环境。
+推荐使用 Windows 和 64 位 Python 3.12。使用 ZIP 包无需安装 Git。请准备支持 OpenAI 兼容 Chat Completions、流式工具调用及 `finish_reason` 的模型服务。启动器依赖项目目录和虚拟环境。
 
-### 1. 克隆项目并安装依赖
+### 1. 获取程序并安装依赖
 
-在 PowerShell 中运行以下命令。
+**直接下载**　从 [v2.1.2 的 Assets](https://github.com/sasaku-s/TestAgentV2/releases/tag/v2.1.2) 选择 `TestAgentV2-v2.1.2-clean.zip`。完整解压后，进入内含 `安装说明.txt` 的目录，双击 `TestAgentV2.exe`。若提示缺少运行环境，按窗口说明在当前目录执行安装命令，再点击「重新检测」。完成后进入第 2 步。
+
+分发包包含启动器和程序源码，不含 Python 虚拟环境、模型权重、密钥、聊天或工作区资料。分享时请使用原始 ZIP。升级前请先备份 `.env`、`workspace.yaml`、`.workspace/`、`data/` 和自定义存储目录。
+
+**从源码安装**　也可以在 PowerShell 中运行以下命令。
 
 ```powershell
 git clone https://github.com/sasaku-s/TestAgentV2.git
@@ -70,6 +76,14 @@ py -3.12 -m venv .venv
 | [shared/](shared/) · [management.py](management.py) | 共享服务、资料同步和管理操作 |
 
 本项目从 [TestAgent](https://github.com/sasaku-s/TestAgent) 演进而来，内置独立的 AgentCore 源码，无需同时克隆其他仓库。
+
+## 版本记录
+
+| 版本 | 主要更新 |
+|---|---|
+| [v2.1.2](https://github.com/sasaku-s/TestAgentV2/releases/tag/v2.1.2) | 首次配置向导、Python 环境检测、已有配置保护和干净分发包 |
+| [v2.1.1](https://github.com/sasaku-s/TestAgentV2/releases/tag/v2.1.1) | 独立工作区、目录挂载、文件过滤与自动同步 |
+| [v2.1.0](https://github.com/sasaku-s/TestAgentV2/releases/tag/v2.1.0) | 工具调用优化、限流恢复和用量统计 |
 
 ## v2.1.1 · 桌面工作区
 
