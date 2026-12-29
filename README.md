@@ -2,7 +2,7 @@
 
 **用自然语言检索文档、查询表格，并把结果导出成报告。** TestAgentV2 是一个在本机运行的 Python 桌面助手。大模型根据对话选择工具，程序负责权限检查、执行和回传结果。你可以展开调用记录，查看回答用到了哪些资料和工具。
 
-**[下载 Windows 干净分发包 · v2.1.2](https://github.com/sasaku-s/TestAgentV2/releases/download/v2.1.2/TestAgentV2-v2.1.2-clean.zip)** · [发布说明与校验值](https://github.com/sasaku-s/TestAgentV2/releases/tag/v2.1.2)
+**[下载 Windows 干净分发包 · v2.2.2](https://github.com/sasaku-s/TestAgentV2/releases/download/v2.2.2/TestAgentV2-v2.2.2-clean.zip)** · [发布说明与校验值](https://github.com/sasaku-s/TestAgentV2/releases/tag/v2.2.2)
 
 [快速开始](#快速开始) · [功能开关](#功能开关) · [新增模块](#新增模块) · [MIT 许可](LICENSE)
 
@@ -20,13 +20,24 @@
 | --- | --- |
 | ![资料库](preview/library.png) | ![调用过程](preview/trace.png) |
 
+## 从 v2.2.0 或 v2.2.1 升级
+
+使用官方未改代码的 ZIP 版，可直接下载 [v2.2.2 增量包](https://github.com/sasaku-s/TestAgentV2/releases/download/v2.2.2/TestAgentV2-v2.2.2-update-from-v2.2.x.zip)，无需先装中间版本。新用户请下载上方完整包。
+
+1. 退出启动器，确认后台服务已停止。备份整个安装目录和外置存储目录，尤其是 `.env`、`.workspace/`、`data/`、`workspace.yaml` 与 `modules.yaml`。
+2. 将增量包解压到临时目录，把里面 **TestAgentV2 文件夹内的全部内容** 复制到旧版 EXE 所在目录。合并同名文件夹并替换同名程序文件，保留旧目录中的其他文件。不要多套一层目录。
+3. 启动原来的 EXE，刷新页面，确认版本为 v2.2.2。检查原工作区、聊天和记忆，用一条旧回答试导出 Markdown。首次使用文件中心会按需创建索引。
+4. 如需回退，先停止服务，另存升级后新增的资料，再将旧程序和对应数据从同一次备份一并恢复。
+
+此补丁只含 31 个程序文件。依赖清单和启动器未变化，可复用原虚拟环境和本地模型。若改过源码，请先比对差异。Git 安装且工作树干净时，可在备份后执行 `git fetch origin --tags`，再执行 `git merge --ff-only v2.2.2`。更早的版本请使用完整包。
+
 ## 快速开始
 
 推荐使用 Windows 和 64 位 Python 3.12。使用 ZIP 包无需安装 Git。请准备支持 OpenAI 兼容 Chat Completions、流式工具调用及 `finish_reason` 的模型服务。启动器依赖项目目录和虚拟环境。
 
 ### 1. 获取程序并安装依赖
 
-**直接下载**　从 [v2.1.2 的 Assets](https://github.com/sasaku-s/TestAgentV2/releases/tag/v2.1.2) 选择 `TestAgentV2-v2.1.2-clean.zip`。完整解压后，进入内含 `安装说明.txt` 的目录，双击 `TestAgentV2.exe`。若提示缺少运行环境，按窗口说明在当前目录执行安装命令，再点击「重新检测」。完成后进入第 2 步。
+**直接下载**　从 [v2.2.2 的 Assets](https://github.com/sasaku-s/TestAgentV2/releases/tag/v2.2.2) 选择 `TestAgentV2-v2.2.2-clean.zip`。完整解压后，进入内含 `安装说明.txt` 的目录，双击 `TestAgentV2.exe`。若提示缺少运行环境，按窗口说明在当前目录执行安装命令，再点击「重新检测」。完成后进入第 2 步。
 
 分发包包含启动器和程序源码，不含 Python 虚拟环境、模型权重、密钥、聊天或工作区资料。分享时请使用原始 ZIP。升级前请先备份 `.env`、`workspace.yaml`、`.workspace/`、`data/` 和自定义存储目录。
 
@@ -214,7 +225,7 @@ tests 使用模拟模型、模拟网络、临时目录和样例资料。覆盖�
 
 启动器依赖同目录的 .venv、desktop.py、frontend 和其余项目文件，移动时请保留整个项目。启动失败时可运行 start_web.bat 查看诊断。重编译使用 launcher/build.ps1。TestAgentV2.exe --check 使用无模型模式自动启动本地服务、请求页面并退出，不打开浏览器。
 
-Enter 发送，Shift+Enter 换行。左侧可搜索对话标题、上传共享资料、查看数据表和下载导出文件。单个上传文件上限为 20 MB。点击输入框内的联网按钮限时授权 15 分钟。模型配置也可在 .env 中维护，更改后请重启服务。旧版 Streamlit 页面仍可使用以下命令启动。
+Enter 发送，Shift+Enter 换行。左侧可搜索对话标题、上传共享资料、查看数据表，也可进入文件中心管理导出文件。单个上传文件上限为 20 MB。点击输入框内的联网按钮限时授权 15 分钟。模型配置也可在 .env 中维护，更改后请重启服务。旧版 Streamlit 页面仍可使用以下命令启动。
 
     .\.venv\Scripts\python.exe -m streamlit run web_ui.py --server.address 127.0.0.1
 
