@@ -4,12 +4,13 @@ import json
 
 from config import DATA_DIR
 
-from .repository import Repository, enabled, lock, new_record
-from .retrieval import changed
+from .database import lock
+from .repository import Repository, enabled
+from .schemas import new_record
 from .store import get_memory_store
 
 
-def _items(repo, store, shared):
+def _items(repo, store, shared, ids=None):
     legacy = [
         dict(
             r,
@@ -19,10 +20,10 @@ def _items(repo, store, shared):
             importance=0.5,
             pinned=False,
         )
-        for r in store.entries(repo.local)
+        for r in store.entries(repo.local, ids=ids)
     ]
     return sorted(
-        legacy + repo.records(shared),
+        legacy + repo.records(shared, ids),
         key=lambda x: x.get("updated", x["created_at"]),
         reverse=True,
     )
@@ -41,11 +42,13 @@ def _edit(repo, store, items, data):
     if op == "delete":
         if legacy:
             store.delete(repo.local, old["id"])
+            repo.changed()
         else:
             repo.delete(old)
         return
     if op == "toggle" and legacy:
         store.set_active(repo.local, old["id"], data["enabled"] is True)
+        repo.changed()
         return
     if op in ("edit", "add"):
         item = new_record(data["content"].strip(), data["type"], manual=True)
@@ -85,20 +88,36 @@ def _edit(repo, store, items, data):
     else:
         raise ValueError("unknown operation")
     # Only explicit edits upgrade a legacy record. Keep the old copy until commit.
-    saved = repo.save(item, None if legacy else old)
+    repo.save(item, None if legacy else old, legacy=bool(legacy))
     if legacy:
-        try:
-            store.delete(repo.local, old["id"])
-        except Exception:
-            repo.delete(saved)
-            raise
+        repo.recover(store, [old["id"]])
 
 
 def manage(s, data):
     repo = Repository(s)
     store = get_memory_store()
     with lock, store.lock:
+        repo.recover(store)
         op = data.get("op", "list")
+        if op == "references":
+            ids = data["ids"]
+            if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+                raise ValueError("invalid references")
+            if not enabled(s) or not ids:
+                return {"enabled": enabled(s), "items": []}
+            items = _items(
+                repo, store, repo.policy()["shared"], list(dict.fromkeys(ids))
+            )
+            return {
+                "enabled": True,
+                "items": [
+                    {"id": r["id"], "content": r["content"], "active": True}
+                    for r in items
+                    if r.get("active", True)
+                    and not r.get("review")
+                    and r["state"] != "archived"
+                ],
+            }
         if op in ("clear", "delete", "approve") and data.get("confirm") is not True:
             raise ValueError("confirmation required")
         if op == "policy":
@@ -109,13 +128,12 @@ def manage(s, data):
             temp = path.with_suffix(".tmp")
             temp.write_text(json.dumps({"enabled": data["enabled"] is True}), "utf8")
             temp.replace(path)
+            repo.changed()
         elif op == "clear":
-            store.forget_all(repo.local)
-            repo.clear_local()
+            repo.clear_local([r["id"] for r in store.entries(repo.local)])
+            repo.recover(store)
         elif op != "list":
             _edit(repo, store, _items(repo, store, repo.policy()["shared"]), data)
-        if op != "list":
-            changed()
         policy = repo.policy()
         items = _items(repo, store, policy["shared"])
         for item in items:

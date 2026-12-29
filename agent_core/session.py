@@ -67,6 +67,23 @@ class Store:
         finally:
             db.close()
 
+    def evidence(self, pairs):
+        """只查指定的 (会话, 请求) 组合。批量取第一条消息，避免读取整轮工具正文。"""
+        keys = list(dict.fromkeys(pairs))
+        result = {}
+        for start in range(0, len(keys), 400):
+            batch = keys[start : start + 400]
+            values = ",".join("(?,?)" for _ in batch)
+            rows = self.execute(
+                f"""WITH wanted(sid,rid) AS (VALUES {values})
+                SELECT t.sid,t.rid,json_extract(t.body,'$[0].data.content')
+                FROM wanted w JOIN turns t ON t.sid=w.sid AND t.rid=w.rid""",
+                tuple(value for pair in batch for value in pair),
+            )
+            for sid, rid, content in rows:
+                result[sid, rid] = str(content)[:800]
+        return result
+
     def archive(self, s, rid, messages):
         self.execute(
             "INSERT OR IGNORE INTO turns(sid,rid,body) VALUES(?,?,?)",

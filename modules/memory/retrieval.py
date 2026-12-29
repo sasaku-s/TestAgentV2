@@ -2,16 +2,19 @@
 
 import json
 import logging
-from collections import OrderedDict
-from hashlib import sha256
+
+import numpy as np
 
 from agent_core.context_block import ContextBlock
 from config import MEMORY_MAX_DISTANCE
 from shared.embedder import embed_docs, embed_query
 
-from .ranking import choose
-from .repository import Repository, enabled, lock
+from .database import lock
+from .ranking import choose, fixed_context
+from .repository import Repository, enabled
+from .schemas import LEGACY_HITS
 from .store import get_memory_store
+from .vector_cache import encode
 
 LABELS = dict(
     profile="用户画像",
@@ -20,85 +23,60 @@ LABELS = dict(
     preference="回答偏好",
     habit="工作习惯",
 )
-revision = 0
 
 
-def changed():
-    global revision
-    revision += 1
+def _search(rows, old, repo, store, text, cache):
+    searchable = [r for r in rows if not fixed_context(r)]
+    if not old and not searchable:
+        return {}
+    q = embed_query(text)
+    if old:
+        rows.extend(
+            dict(r, scope="workspace")
+            for r in store.recall(
+                repo.local, text, k=LEGACY_HITS, query_vector=q, entries=old
+            )
+        )
+    vectors, updates = encode(searchable, cache, repo.keys, len(q), embed_docs)
+    norm = float(np.linalg.norm(q))
+    for item, v in zip(searchable, vectors, strict=True):
+        distance = 1 - float(np.dot(q, v)) / max(1e-10, norm * float(np.linalg.norm(v)))
+        if distance <= MEMORY_MAX_DISTANCE:
+            item["distance"] = round(distance, 4)
+    return updates
 
 
-_vectors = OrderedDict()
-
-
-def vectors(items):
-    """One batch for uncached records. Cache hashes and vectors, never plaintext."""
-    keys = [(r["id"], sha256(r["content"].encode()).digest()) for r in items]
-    with lock:
-        found = {k: _vectors[k] for k in keys if k in _vectors}
-    missing = [
-        (k, r["content"]) for k, r in zip(keys, items, strict=True) if k not in found
-    ]
-    if missing:
-        values = embed_docs([text for _, text in missing])
-        found.update({k: v for (k, _), v in zip(missing, values, strict=True)})
-    with lock:
-        _vectors.update(found)
-        while len(_vectors) > 512:
-            _vectors.popitem(last=False)
-    return [found[k] for k in keys]
-
-
-def selected(session, text):
-    if not enabled(session):
-        return []
+def selected(session, text, *, track=False):
     repo = Repository(session)
-    with lock:
-        rows = [
-            r
-            for r in repo.records(repo.policy()["shared"])
-            if r["active"] and not r["review"] and r["state"] != "archived"
-        ]
-        store = get_memory_store()
-        old = store.entries(repo.local)
-    searchable = [
-        r
-        for r in rows
-        if not r["pinned"]
-        and r["kind"] != "profile"
-        and not (r["kind"] == "project" and r["state"] in ("active", "pending"))
-    ]
-    if old or searchable:
+    store = get_memory_store()
+    # 并发改动时最多重新获取一次快照。持续变化则跳过旧结果。
+    for _ in range(2):
+        with lock:
+            if not enabled(session):
+                return []
+            version, rows, counts, pending, cache = repo.snapshot()
+            repo.recover(store, pending)
+            old = [r for r in store.entries(repo.local) if r.get("active", True)]
         try:
-            import numpy as np
-
-            q = embed_query(text)
-            if old:
-                rows.extend(
-                    dict(r, scope="workspace")
-                    for r in store.recall(repo.local, text, k=15, query_vector=q)
-                )
-            for item, v in zip(searchable, vectors(searchable), strict=True):
-                distance = 1 - float(np.dot(q, v)) / max(
-                    1e-10, float(np.linalg.norm(q) * np.linalg.norm(v))
-                )
-                if distance <= MEMORY_MAX_DISTANCE:
-                    item["distance"] = round(distance, 4)
+            updates = _search(rows, old, repo, store, text, cache)
         except Exception as exc:
-            # Stable profile, project state and recent episodes survive embedding outages.
+            # 外部提供方可能抛出不同 SDK 异常。禁止记录问题和记忆正文。
             logging.getLogger(__name__).warning(
                 "semantic recall skipped (%s)", type(exc).__name__
             )
-    counts = repo.frequencies([])
-    for row in rows:
-        row["uses"] = counts.get(row["id"], 0)
-    return list(choose(rows))
+            updates = {}
+        for row in rows:
+            row["uses"] = counts.get(row["id"], 0)
+        results = list(choose(rows))
+        ids = [r["id"] for r in results] if track else []
+        with lock:
+            if repo.finish_recall(version, ids, updates):
+                return results
+    return []
 
 
 def blocks(session, text):
-    results = selected(session, text)
-    if results:
-        Repository(session).frequencies([r["id"] for r in results])
+    results = selected(session, text, track=True)
     groups = {}
     for r in results:
         name = LABELS.get(r["kind"], "长期记忆")
@@ -134,7 +112,7 @@ class Recall:
         return "\n".join(b.content for b in blocks(s, text))
 
     def revision(self, s):
-        return revision
+        return Repository(s).revision()
 
     def blocks(self, s, text):
         return blocks(s, text)

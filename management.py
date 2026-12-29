@@ -1,8 +1,9 @@
 """Desktop management endpoints. Module facilities are resolved via the registry."""
 
 import json
+
 from agent_core import Session
-from shared.model_settings import settings, InvalidSettings
+from shared.model_settings import InvalidSettings, settings
 
 
 def manage(action, app, s, data):
@@ -48,18 +49,20 @@ def manage(action, app, s, data):
         return {"added": services["memory_proposals"](s, sources)}
     if action == "/manage/memory":
         result = services["memory_manager"](s, data)
-        # Resolve evidence by scoped turn ID. Do not duplicate entire user messages in Chroma.
+        # 批量查询仅使用当前工作区、当前用户的会话，不接受客户端给出的 sid。
+        sources = []
         for item in result["items"]:
             item.pop("user_id", None)
             if item.get("thread") and item.get("request"):
-                source = Session(s.user, item["thread"], s.workspace)
-                rows = app.agent.store.execute(
-                    "SELECT body FROM turns WHERE sid=? AND rid=?",
-                    (source.key, item["request"]),
+                key = (
+                    Session(s.user, item["thread"], s.workspace).key,
+                    item["request"],
                 )
-                if rows:
-                    item["evidence"] = str(
-                        json.loads(rows[0][0])[0]["data"]["content"]
-                    )[:800]
+                sources.append((item, key))
+        if sources:
+            evidence = app.agent.store.evidence(key for _, key in sources)
+            for item, key in sources:
+                if key in evidence:
+                    item["evidence"] = evidence[key]
         return result
     raise InvalidSettings("未知管理操作。")

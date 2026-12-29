@@ -17,8 +17,11 @@ const responses={
  "/state":{modules:["memory"],messages:[{role:"ai",text:"模拟",html:"模拟",metrics:{contexts:[step]}}]},
  "/manage/memory":{enabled:true,shared:true,mode:"suggest",items:[item]}
 };
+let memoryLoads=0;
 window.fetch=async (path,req)=>{
  const data=JSON.parse(req.body);
+ if(path==="/manage/memory" && !data.op) memoryLoads++;
+ if(data.op==="references" && data.ids.join()!==item.id) throw Error("unexpected references");
  if(data.op==="approve" && data.confirm) item.review=false;
  if(data.op==="add" && data.scope==="global") responses[path].items.push({...item,id:"two",kind:data.type,scope:data.scope,content:data.content});
  return new Response(JSON.stringify(responses[path]||{}));
@@ -50,6 +53,7 @@ window.addEventListener("load",async()=>{
    document.querySelector("#back").click();
    click("查看上下文");await tick();
    if(!document.querySelector("#panel").textContent.includes("模拟审核"))throw Error("context");
+   if(memoryLoads!==1)throw Error("duplicate lists "+memoryLoads);
    document.title="PASS";
  }catch(e){document.title="FAIL "+e.message;}
 });

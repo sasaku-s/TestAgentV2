@@ -61,6 +61,7 @@ class ChromaMemoryStore:
     def __init__(self, chroma_dir: Path | None = None) -> None:
         self.lock = RLock()
         self._cache = {}
+        self._generation = 0
         self.chroma_dir = chroma_dir or CHROMA_DIR
         self._client: chromadb.PersistentClient | None = None
 
@@ -87,12 +88,12 @@ class ChromaMemoryStore:
             metadata={"hnsw:space": "cosine", "embed_model": "offline-ngram-1024-v1"},
         )
 
-    def entries(self, user_id):
+    def entries(self, user_id, *, ids=None):
         # Overlay edits by stable id when switching back to the original provider.
         records = {}
         with self.lock:
             for col in [self._get_collection(), self._portable()]:
-                raw = col.get(where={"user_id": user_id})
+                raw = col.get(where={"user_id": user_id}, ids=ids)
                 for k, text, m in zip(
                     raw["ids"], raw["documents"], raw["metadatas"], strict=True
                 ):
@@ -145,10 +146,24 @@ class ChromaMemoryStore:
                 # New and edited entries are stored in the portable hash collection.
                 col = self._portable()
                 old = True
-            vectors = [lexical(content)] if old else embed_docs([content])
+            generation = self._generation
+        # 向量提供方可能访问网络。等待期间允许其他用户继续管理记录。
+        vectors = [lexical(content)] if old else embed_docs([content])
+        with self.lock:
+            if generation != self._generation:
+                if record and self.find(user_id, key) != record:
+                    raise ValueError("stale memory")
+                duplicate = next(
+                    (r for r in self.entries(user_id) if r["content"] == content), None
+                )
+                if duplicate and not record:
+                    return duplicate["id"]
+                if duplicate and duplicate["id"] != key:
+                    raise ValueError("duplicate")
             col.upsert(
                 ids=[key], documents=[content], embeddings=vectors, metadatas=[meta]
             )
+            self._generation += 1
             self._cache.pop(key, None)
             return key
 
@@ -166,6 +181,8 @@ class ChromaMemoryStore:
                 ids=[key], metadatas=[{"active": active, "updated": int(time.time())}]
             )
 
+            self._generation += 1
+
     def recall(
         self,
         user_id,
@@ -174,25 +191,35 @@ class ChromaMemoryStore:
         max_distance=MEMORY_MAX_DISTANCE,
         *,
         query_vector=None,
+        entries=None,
     ):
         with self.lock:
-            entries = [r for r in self.entries(user_id) if r.get("active", True)]
+            generation = self._generation
+            source = self.entries(user_id) if entries is None else entries
+            entries = [
+                r for r in source if r["user_id"] == user_id and r.get("active", True)
+            ]
             if not entries:
                 return []
             col = self._get_collection()
-            q = query_vector if query_vector is not None else embed_query(query)
-            if col.metadata.get("embed_model") != EMBED_MODEL or any(
+            fallback = col.metadata.get("embed_model") != EMBED_MODEL or any(
                 r["portable"] for r in entries
+            )
+            missing = (
+                [r for r in entries if r["id"] not in self._cache] if fallback else []
+            )
+        q = query_vector if query_vector is not None else embed_query(query)
+        encoded = embed_docs([r["content"] for r in missing]) if missing else []
+        with self.lock:
+            if (
+                generation != self._generation
+                and [r for r in self.entries(user_id) if r.get("active", True)]
+                != entries
             ):
-                # Legacy vectors are incompatible. Cache new vectors in RAM only.
-                missing = [r for r in entries if r["id"] not in self._cache]
-                if missing:
-                    for r, vec in zip(
-                        missing,
-                        embed_docs([r["content"] for r in missing]),
-                        strict=True,
-                    ):
-                        self._cache[r["id"]] = vec
+                raise ValueError("stale memory")
+            if fallback:
+                for r, vec in zip(missing, encoded, strict=True):
+                    self._cache[r["id"]] = vec
                 import numpy as np
 
                 matrix = np.asarray([self._cache[r["id"]] for r in entries])
@@ -218,23 +245,30 @@ class ChromaMemoryStore:
             ]
             return sorted(hits, key=lambda r: r["distance"])[:k]
 
+    def delete_ids(self, user_id, ids):
+        """重放时也校验归属。任一集合失败时保留 SQLite 清理记录。"""
+        if not ids:
+            return
+        with self.lock:
+            self._generation += 1
+            for start in range(0, len(ids), 500):
+                batch = ids[start : start + 500]
+                for col in (self._get_collection(), self._portable()):
+                    col.delete(ids=batch, where={"user_id": user_id})
+                for key in batch:
+                    self._cache.pop(key, None)
+
     def delete(self, user_id, mem_id):
         with self.lock:
             if not self.find(user_id, mem_id):
                 return False
-            self._get_collection().delete(ids=[mem_id])
-            self._portable().delete(ids=[mem_id])
-            self._cache.pop(mem_id, None)
+            self.delete_ids(user_id, [mem_id])
             return True
 
     def forget_all(self, user_id):
         with self.lock:
             ids = [r["id"] for r in self.entries(user_id)]
-            if ids:
-                self._get_collection().delete(ids=ids)
-                self._portable().delete(ids=ids)
-            for key in ids:
-                self._cache.pop(key, None)
+            self.delete_ids(user_id, ids)
             return len(ids)
 
     def remember_smart(

@@ -7,15 +7,17 @@ from pathlib import Path
 
 import yaml
 
+from agent_core.context_block import ContextSource, Organizer, RecallSource
+
 
 @dataclass
 class Module:
     tools: list = field(default_factory=list)
     prompt: str = ""
-    context: object = None
+    context: ContextSource | None = None
     sync: object = None
     reindex: object = None
-    recall: object = None
+    recall: RecallSource | None = None
     extensions: tuple = ()
     sync_order: int = 0
     sidebar: object = None
@@ -23,7 +25,7 @@ class Module:
     services: dict = field(default_factory=dict)
     startup: object = None
     shutdown: object = None
-    organizer: object = None
+    organizer: Organizer | None = None
 
 
 class Modules:

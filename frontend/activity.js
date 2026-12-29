@@ -99,7 +99,8 @@ async function inspectContext(metrics) {
   const records=new Map();
   if(steps.some(c=>c.references.length) && state.modules.includes("memory")){
     try {
-      const result=await api("manage/memory");
+      const ids = [...new Set(steps.flatMap(step => step.references.map(ref => ref.id)))];
+      const result = await api("manage/memory", {op:"references", ids});
       if(result.enabled) for(const x of result.items) if(x.active && !x.review && x.state!=="archived") records.set(x.id,x);
     } catch { el(view,"p","记忆详情暂不可用"); }
   }

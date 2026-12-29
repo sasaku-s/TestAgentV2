@@ -5,9 +5,11 @@ from langchain_core.tools import tool
 from agent_core import current_session
 from shared.identity import owner
 
+from .database import lock
 from .extractor import SECRET
-from .repository import Repository, lock
-from .retrieval import changed, selected
+from .repository import Repository
+from .retrieval import selected
+from .schemas import MAX_CONTENT
 from .store import get_memory_store
 
 
@@ -36,11 +38,12 @@ def clear_my_memories() -> str:
     """
     with lock:
         repo = Repository(current_session())
-        deleted_count = len(repo.records(False)) + get_memory_store().forget_all(
-            user_id=owner()
-        )
-        repo.clear_local()
-        changed()
+        store = get_memory_store()
+        repo.recover(store)
+        ids = [r["id"] for r in store.entries(repo.local)]
+        deleted_count = len(repo.records(False)) + len(ids)
+        repo.clear_local(ids)
+        repo.recover(store, ids)
     return (
         f"已清空本工作区的个人记忆及候选，全局记忆保留（共删除 {deleted_count} 条）。"
     )
@@ -59,9 +62,11 @@ def build_memory_tools(base_llm) -> list:
         注意：user_id 由系统自动注入，模型无需也不应填写。
         """
 
-        if SECRET.search(content) or not content.strip() or len(content) > 2000:
+        if SECRET.search(content) or not content.strip() or len(content) > MAX_CONTENT:
             return "涉及敏感信息或长度无效，未保存。"
         repo = Repository(current_session())
+        with lock:
+            repo.recover(get_memory_store())
         if any(r["content"] == content for r in repo.records(repo.policy()["shared"])):
             return "已有同一条记录，请在记忆中心核对。"
         result = get_memory_store().remember_smart(
@@ -70,7 +75,7 @@ def build_memory_tools(base_llm) -> list:
             kind=kind if kind in ("fact", "preference", "habit") else "fact",
             llm=base_llm,
         )
-        changed()
+        repo.changed()
         return result
 
     return [remember_user_fact, recall_user_facts, clear_my_memories]

@@ -5,8 +5,16 @@ import re
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from .repository import KINDS, STATES, Repository, lock, new_record
-from .retrieval import changed
+from .database import lock
+from .repository import Repository
+from .schemas import (
+    AUTO_THRESHOLD,
+    KINDS,
+    MAX_CANDIDATES,
+    MAX_EXCERPT,
+    STATES,
+    new_record,
+)
 from .store import get_memory_store
 
 SECRET = re.compile(
@@ -58,11 +66,12 @@ class Organizer:
             policy = repo.policy()
             if not explicit and policy["mode"] == "manual":
                 return 0
+            repo.recover(get_memory_store())
             rows = repo.records(policy["shared"]) + get_memory_store().entries(
                 repo.local
             )
             seen = {r["content"].strip() for r in rows}
-            for c in suggestions[:4]:
+            for c in suggestions[:MAX_CANDIDATES]:
                 if (
                     not isinstance(c, dict)
                     or type(c.get("seq")) is not int
@@ -74,7 +83,7 @@ class Organizer:
                 state, importance = c.get("state", "active"), c.get("importance", 0.5)
                 if (
                     not isinstance(text, str)
-                    or not 2 <= len(text.strip()) <= 500
+                    or not 2 <= len(text.strip()) <= MAX_EXCERPT
                     or text not in user_text
                     or SECRET.search(user_text)
                     or text.strip() in seen
@@ -89,7 +98,7 @@ class Organizer:
                     not explicit
                     and policy["mode"] == "auto"
                     and kind in ("episode", "habit", "fact")
-                    and importance < 0.8
+                    and importance < AUTO_THRESHOLD
                 )
                 repo.save(
                     new_record(
@@ -103,6 +112,5 @@ class Organizer:
                     )
                 )
                 seen.add(text.strip())
-                changed()
                 added += 1
         return added

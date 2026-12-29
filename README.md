@@ -81,10 +81,15 @@ py -3.12 -m venv .venv
 
 | 版本 | 主要更新 |
 |---|---|
+| [v2.2.1](benchmarks/v2.2.1.md) | 结构化记忆向量持久化、批量来源查询、摘要任务合并与旧库清理恢复 |
 | v2.2.0 | 记忆中心、跨工作区画像、候选审核、结构化摘要和上下文查看器 |
 | [v2.1.2](https://github.com/sasaku-s/TestAgentV2/releases/tag/v2.1.2) | 首次配置向导、Python 环境检测、已有配置保护和干净分发包 |
 | [v2.1.1](https://github.com/sasaku-s/TestAgentV2/releases/tag/v2.1.1) | 独立工作区、目录挂载、文件过滤与自动同步 |
 | [v2.1.0](https://github.com/sasaku-s/TestAgentV2/releases/tag/v2.1.0) | 工具调用优化、限流恢复和用量统计 |
+
+## v2.2.1 · 内部优化
+
+沿用现有配置与数据路径。首次使用记忆时按需增加缓存、修订号和待清理表，无需手动重建。模型变化或首次检索可能产生正文编码费用。超长单轮历史压缩可能分多次调用快速模型，当前输入保持完整。见[离线验证与边界](benchmarks/v2.2.1.md)。
 
 ## v2.2.0 · 记忆中心与上下文
 

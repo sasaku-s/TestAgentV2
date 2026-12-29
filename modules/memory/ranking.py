@@ -3,10 +3,12 @@
 import math
 import time
 
+from .schemas import RECENT_EPISODES, SEMANTIC_HITS, MemoryRecord
+
 HALF_LIFE = {"episode": 30, "fact": 90, "habit": 180, "preference": 180}
 
 
-def score(item, now=None):
+def score(item: MemoryRecord, now=None) -> float:
     age = (
         max(
             0,
@@ -28,6 +30,15 @@ def score(item, now=None):
     )
 
 
+def fixed_context(row: MemoryRecord) -> bool:
+    """直接进入上下文的记录无需走语义筛选，检索和排序共用同一个判定。"""
+    return bool(
+        row.get("pinned")
+        or row["kind"] == "profile"
+        or (row["kind"] == "project" and row.get("state") in ("active", "pending"))
+    )
+
+
 def choose(records):
     """Include stable context and recent events even for vague continuation prompts."""
     ranked = sorted(
@@ -35,19 +46,15 @@ def choose(records):
         key=lambda r: (r.get("pinned", False), r["score"], r.get("updated", 0)),
         reverse=True,
     )
-    fixed = [
-        r
-        for r in ranked
-        if r.get("pinned")
-        or r["kind"] == "profile"
-        or (r["kind"] == "project" and r.get("state") in ("active", "pending"))
-    ]
+    fixed = [r for r in ranked if fixed_context(r)]
     recent = sorted(
         (r for r in ranked if r["kind"] == "episode"),
         key=lambda r: r.get("updated", 0),
         reverse=True,
-    )[:2]
-    hits = [r for r in ranked if "distance" in r and r not in fixed][:4]
+    )[:RECENT_EPISODES]
+    hits = [r for r in ranked if "distance" in r and not fixed_context(r)][
+        :SEMANTIC_HITS
+    ]
     seen = set()
     for r in fixed + recent + hits:
         key = r["content"].strip().casefold()

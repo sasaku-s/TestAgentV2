@@ -94,6 +94,9 @@ const manager = (() => {
     clearTimeout(poll);
     const result = await api(memory ? "manage/memory" : "manage/library");
     if (version !== epoch) return;
+    renderResult(result);
+  }
+  function renderResult(result) {
     const bar = $("commands"),
       quick = $("quick");
     bar.replaceChildren();
@@ -164,8 +167,10 @@ const manager = (() => {
     draw();
   }
   async function change(data) {
-    await api("manage/memory", data);
-    await refresh();
+    const version = ++epoch;
+    const result = await api("manage/memory", data);
+    // 写接口已经返回了完整列表。切换页面后不再绘制旧请求的结果。
+    if (version === epoch && memory) renderResult(result);
   }
   async function sync(source) {
     $("syncInfo").textContent = "正在同步，请稍候…";

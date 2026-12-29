@@ -12,6 +12,7 @@ docs.mkdir()
 os.environ.update(
     TESTAGENT_V2_ISOLATED="1",
     V2_STORAGE_DIR=str(root / "data"),
+    V2_GLOBAL_MEMORY_DIR=str(root / "shared"),
     V2_KNOWLEDGE_BASE_DIR=str(docs),
     V2_WORKSPACE_CONFIG=str(root / "test.yaml"),
     V2_CHROMA_DIR="",
