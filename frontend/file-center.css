@@ -1,0 +1,40 @@
+body.filesMode main{display:none}
+#fileCenter{flex:1;min-width:0;overflow:auto;container-type:inline-size}
+.fc-wrap{max-width:1230px;margin:auto;padding:10px clamp(14px,4%,56px) 40px}
+.fc-row,.fc-check,.fc-entry{display:flex;align-items:center}
+.fc-row{gap:8px;flex-wrap:wrap;margin:14px 0}
+.fc-check{gap:7px;font-size:14px;cursor:pointer;min-height:32px}
+.fc-check input,#panel .fc-check input{width:17px;height:17px;margin:0;accent-color:var(--blue)}
+.fc-search,.fc-select{min-width:0;border:1px solid var(--line);background:var(--skin);color:var(--text);border-radius:22px;padding:10px 14px;font:inherit;font-size:14px}
+.fc-search{flex:1 1 260px}
+.fc-form textarea{display:block;width:100%;min-height:106px;background:var(--skin);border-radius:14px;padding:12px;resize:vertical;margin:12px 0}
+.fc-form .primary{margin-top:16px}
+.fc-pill,.fc-link:hover{background:var(--side);color:var(--blue)}
+.fc-link{color:var(--blue);padding:0 10px;height:36px;gap:6px}
+.fc-link svg{width:16px}
+.fc-hint{display:block;font-size:13px;line-height:1.6;color:var(--muted);overflow-wrap:anywhere}
+.fc-grid{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(270px,1fr);align-items:start;gap:20px}
+.fc-list{min-width:0}
+.fc-entry{padding:3px 14px;gap:12px;border-radius:16px;margin-bottom:4px}
+.fc-entry:hover{background:var(--skin)}
+.fc-entry.chosen{background:var(--active)}
+.fc-entry button{flex:1;min-width:0;height:76px;text-align:left;justify-content:start;padding:0;background:transparent}
+.fc-entry button span,.fc-entry small{display:block;overflow:hidden;text-overflow:ellipsis}
+.fc-entry b{width:48px;background:var(--bg);border:1px solid var(--line);color:var(--blue);border-radius:12px;text-align:center;padding:11px 0;font-size:11px;flex:none}
+.fc-detail{background:var(--skin);border-radius:24px;padding:24px;overflow-wrap:anywhere;position:sticky;top:16px;font-size:14px}
+.fc-detail h2{font-size:20px;margin:8px 0}
+.fc-detail small{margin:10px 0}
+.fc-detail .fc-pill{background:var(--bg)}
+.fc-detail .fc-pill:hover{background:var(--over)}
+.fc-delete{color:#ae2929}
+.dark .fc-delete{color:#ffa79d}
+.fc-preview{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:1.8;background:var(--skin);padding:16px;border-radius:16px}
+@container (max-width:740px){
+  .fc-grid{display:flex;flex-direction:column;align-items:stretch}
+  .fc-list{max-height:42dvh;overflow:auto}
+  .fc-detail{position:static;padding:16px}
+  #fileCenter header{padding:0 12px;gap:4px}
+  #fileCenter header strong{font-size:18px}
+  .fc-search{flex-basis:100%}
+  .fc-row button,.fc-select{padding-inline:10px}
+}

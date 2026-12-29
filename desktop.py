@@ -2,6 +2,7 @@
 
 import base64
 import json
+from itertools import chain
 import sys
 import os
 import threading
@@ -59,13 +60,16 @@ def view(app, s):
     agent = app.agent
     modules = app.modules
     state = agent.status(s)
-    msgs = agent.history(s) + state.pop("messages")
+    msgs = chain(
+        agent.store.located_history(s), ((m, None) for m in state.pop("messages"))
+    )
     history = []
-    for m in msgs:
+    for m, locator in msgs:
         if m.type in ("human", "ai") and m.text:
             history.append(
                 dict(
                     role=m.type,
+                    locator=locator,
                     text=str(m.text),
                     metrics=m.response_metadata.get("turn_metrics"),
                     html=render.render(str(m.text)) if m.type == "ai" else "",
@@ -149,6 +153,8 @@ class Handler(BaseHTTPRequestHandler):
             "/manage.js",
             "/manage.css",
             "/activity.js",
+            "/file-center.js",
+            "/file-center.css",
             "/settings.js",
             "/",
             "/ui.css",
@@ -212,6 +218,13 @@ class Handler(BaseHTTPRequestHandler):
             ):
                 return self.send(
                     {"error": "索引尚未就绪，请检查工作区同步记录后重试。"}, 409
+                )
+            if self.path == "/manage/file-zip" and app:
+                if "file_archive" not in app.modules.services:
+                    raise InvalidSettings("未启用导出模块。")
+                blob = app.modules.services["file_archive"](s, data["ids"])
+                return self.send(
+                    blob, kind="application/zip", filename="TestAgent-files.zip"
                 )
             if self.path.startswith("/manage/"):
                 return self.send(manage(self.path, app, s, data))

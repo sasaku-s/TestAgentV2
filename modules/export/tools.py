@@ -2,6 +2,7 @@
 
 from langchain_core.tools import tool
 
+from agent_core.tools import turn_origin
 from shared.identity import owner
 
 from . import exporter
@@ -21,10 +22,12 @@ def export_document_tool(
     - fmt: 导出格式，仅支持 "docx"（默认）、"pdf"、"md"
     仅在用户明确要求导出/生成 Word、PDF 或 Markdown 文件时调用。
     """
+    origin = turn_origin()
+    source = dict(thread=origin[0], request=origin[1], index=None) if origin else None
     info = exporter.export_document(
-        user_id=owner(), title=title, content=content, fmt=fmt
+        user_id=owner(), title=title, content=content, fmt=fmt, source=source
     )
     return (
         f"导出成功！文件名：{info['filename']}（格式：{info['format']}，约 {info['chars']} 字）。"
-        "请告知用户可在左侧边栏「已导出文档」区域点击下载。"
+        "请告知用户可在左侧边栏「文件中心」点击下载。"
     )

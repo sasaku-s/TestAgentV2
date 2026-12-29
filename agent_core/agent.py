@@ -173,6 +173,7 @@ class Agent:
                     )
                 )
             messages.append(AIMessage(content="本轮已终止，已执行的操作不会回滚。"))
+            messages[-1].response_metadata["turn_outcome"] = "abandoned"
             self.store.archive(s, request_id, messages)
             self.store.saver.delete_thread(s.key)
         finally:

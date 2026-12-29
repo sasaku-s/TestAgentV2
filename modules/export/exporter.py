@@ -11,17 +11,14 @@ import html
 import re
 from datetime import datetime
 from pathlib import Path
+from uuid import uuid4
 
-from config import DATA_DIR, EXPORT_FONT_PATH
+from config import EXPORT_FONT_PATH
 
-EXPORT_FORMATS = {"md", "docx", "pdf"}
+from .catalog import EXPORT_FORMATS, Catalog, FileError
+from .catalog import user_export_dir as user_export_dir
+
 MAX_EXPORT_CHARS = 30000
-
-
-# ==================== 【块 1】安全路径、文件名清洗与列表查询 ====================
-def user_export_dir(user_id: str) -> Path:
-    """每个用户独立的导出目录，与 archive/ 同级，跨租户完全隔离。"""
-    return DATA_DIR / "users" / user_id / "exports"
 
 
 def _safe_filename(title: str, ext: str) -> str:
@@ -30,28 +27,20 @@ def _safe_filename(title: str, ext: str) -> str:
     cleaned = cleaned.replace("..", "_").strip("._ ") or "导出文档"
     cleaned = cleaned[:40]
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
-    return f"{ts}_{cleaned}.{ext}"
+    return f"{ts}_{cleaned}_{uuid4().hex[:10]}.{ext}"
 
 
 def list_exports(user_id: str) -> list[Path]:
     """按修改时间倒序返回该用户的导出文件列表，供前端展示下载。"""
-    exp_dir = user_export_dir(user_id)
-    if not exp_dir.exists():
-        return []
-    files = [
-        p
-        for p in exp_dir.iterdir()
-        if p.is_file() and p.suffix.lstrip(".").lower() in EXPORT_FORMATS
-    ]
-    return sorted(files, key=lambda p: p.stat().st_mtime, reverse=True)
+    catalog = Catalog(user_id)
+    return [catalog.folder / item["filename"] for item in catalog.items()]
 
 
-# ==================== 【块 2】渲染 Markdown 与 Word (.docx) ====================
-def _write_md(path: Path, title: str, content: str) -> None:
-    body = content.strip()
-    if not body.startswith("# "):
-        body = f"# {title}\n\n{body}"
-    path.write_text(body + "\n", encoding="utf-8")
+def _write_md(path, title, content, options):
+    # 快捷导出保留回答正文及换行。只有用户明确修改标题或要求附注时才加入额外内容。
+    if title:
+        content = f"# {title}\n\n" + content
+    path.write_bytes(content.encode("utf8"))
 
 
 def _add_inline_runs(paragraph, text: str) -> None:
@@ -82,12 +71,17 @@ def _flush_md_table(doc, table_lines: list[str]) -> None:
         return
 
     col_count = max(len(r) for r in rows)
+    # 不规则的宽表会令 Word 创建大量空单元格，超过限制时保留原文。
+    if col_count > 63 or col_count * len(rows) > 4000:
+        doc.add_paragraph("\n".join(table_lines))
+        return
     table = doc.add_table(rows=len(rows), cols=col_count)
     table.style = "Table Grid"
-    for r_idx, row in enumerate(rows):
+    for r_idx, (row, target) in enumerate(zip(rows, table.rows, strict=True)):
+        cells = target.cells
         for c_idx in range(col_count):
             val = row[c_idx] if c_idx < len(row) else ""
-            cell = table.cell(r_idx, c_idx)
+            cell = cells[c_idx]
             cell.text = val
             if r_idx == 0:
                 for p in cell.paragraphs:
@@ -95,7 +89,7 @@ def _flush_md_table(doc, table_lines: list[str]) -> None:
                         run.bold = True
 
 
-def _write_docx(path: Path, title: str, content: str) -> None:
+def _write_docx(path: Path, title: str, content: str, options) -> None:
     from docx import Document
     from docx.oxml.ns import qn
     from docx.shared import Pt
@@ -107,7 +101,12 @@ def _write_docx(path: Path, title: str, content: str) -> None:
     normal.font.size = Pt(10.5)
     normal._element.rPr.rFonts.set(qn("w:eastAsia"), "微软雅黑")
 
-    doc.add_heading(title, level=0)
+    if options.get("style") == "compact":
+        normal.font.size = Pt(9.5)
+        normal.paragraph_format.space_after = Pt(3)
+        normal.paragraph_format.line_spacing = 1.1
+    if title:
+        doc.add_heading(title, level=0)
 
     lines = content.splitlines()
     in_code = False
@@ -116,7 +115,10 @@ def _write_docx(path: Path, title: str, content: str) -> None:
 
     def _flush_table():
         if table_buf:
-            _flush_md_table(doc, table_buf)
+            if options.get("tables", True):
+                _flush_md_table(doc, table_buf)
+            else:
+                doc.add_paragraph("\n".join(table_buf))
             table_buf.clear()
 
     def _flush_code():
@@ -124,8 +126,11 @@ def _write_docx(path: Path, title: str, content: str) -> None:
             p = doc.add_paragraph()
             p.paragraph_format.left_indent = Pt(16)
             run = p.add_run("\n".join(code_buf))
-            run.font.name = "Consolas"
-            run.font.size = Pt(9.5)
+            if options.get("code", True):
+                run.font.name = "Consolas"
+                run.font.size = Pt(9.5)
+            else:
+                p.paragraph_format.left_indent = Pt(0)
             code_buf.clear()
 
     for raw_line in lines:
@@ -158,7 +163,10 @@ def _write_docx(path: Path, title: str, content: str) -> None:
         m_head = re.match(r"^(#{1,4})\s+(.*)", stripped)
         if m_head:
             level = min(len(m_head.group(1)), 4)
-            doc.add_heading(m_head.group(2).strip(), level=level)
+            if options.get("headings", True):
+                doc.add_heading(m_head.group(2).strip(), level=level)
+            else:
+                doc.add_paragraph(m_head.group(2).strip())
             continue
 
         m_ul = re.match(r"^[-*+]\s+(.*)", stripped)
@@ -210,11 +218,17 @@ def _find_cjk_font() -> tuple[Path | None, str | None]:
     return None, None
 
 
-def _write_pdf(path: Path, title: str, content: str) -> None:
-    import fitz
-    import markdown
+def _write_pdf(path: Path, title: str, content: str, options) -> None:
+    import pymupdf as fitz
+    from markdown_it import MarkdownIt
 
-    body_html = markdown.markdown(content, extensions=["tables", "fenced_code"])
+    # 不解析回答中的原始 HTML、图片或外部资源。
+    parser = MarkdownIt("commonmark", {"html": False, "breaks": True}).disable("image")
+    if options.get("tables", True):
+        parser.enable("table")
+    body_html = parser.render(content)
+    if not options.get("headings", True):
+        body_html = re.sub(r"<(/?)h[1-6]>", r"<\1p>", body_html)
     font_dir, font_file = _find_cjk_font()
 
     font_face = (
@@ -236,7 +250,11 @@ def _write_pdf(path: Path, title: str, content: str) -> None:
     blockquote {{ border-left: 3px solid #999; margin: 8px 0; padding-left: 10px; color: #555; }}
     """
 
-    full_html = f"<h1>{html.escape(title)}</h1>\n{body_html}"
+    if options.get("style") == "compact":
+        css += "body {font-size:9.5pt;line-height:1.25} p {margin:4px 0}"
+    if not options.get("code", True):
+        css += "pre,code {background-color:white;font-family:CJK,sans-serif;padding:0}"
+    full_html = (f"<h1>{html.escape(title)}</h1>" if title else "") + body_html
     archive = fitz.Archive(str(font_dir)) if font_dir else None
     story = fitz.Story(html=full_html, user_css=css, archive=archive)
 
@@ -246,7 +264,11 @@ def _write_pdf(path: Path, title: str, content: str) -> None:
     writer = fitz.DocumentWriter(str(path))
     try:
         more = True
+        pages = 0
         while more:
+            pages += 1
+            if pages > 500:
+                raise ValueError("PDF pagination failed")
             dev = writer.begin_page(mediabox)
             more, _ = story.place(where)
             story.draw(dev)
@@ -263,31 +285,60 @@ _WRITERS = {
 }
 
 
-def export_document(user_id: str, title: str, content: str, fmt: str = "docx") -> dict:
-    """校验参数后把 Markdown 正文导出为指定格式，返回给工具的摘要字典（不暴露绝对路径）。"""
-    fmt_clean = fmt.strip().lower().lstrip(".")
-    if fmt_clean not in EXPORT_FORMATS:
-        raise ValueError(
-            f"不支持的导出格式：{fmt}，仅支持 {', '.join(sorted(EXPORT_FORMATS))}"
-        )
+def export_document(
+    user_id: str,
+    title: str,
+    content: str,
+    fmt: str = "docx",
+    *,
+    mode="smart",
+    source=None,
+    options=None,
+):
+    """工具和界面共用发布路径。仅导出成功后对外返回可下载文件名。"""
 
-    text = (content or "").strip()
-    if not text:
-        raise ValueError("导出正文不能为空。")
-    if len(text) > MAX_EXPORT_CHARS:
-        raise ValueError(
-            f"导出正文过长（{len(text)} 字），单次上限 {MAX_EXPORT_CHARS} 字。"
-        )
-
-    exp_dir = user_export_dir(user_id)
-    exp_dir.mkdir(parents=True, exist_ok=True)
-
-    filename = _safe_filename(title or "总结文档", fmt_clean)
-    target = exp_dir / filename
-    _WRITERS[fmt_clean](target, title or "总结文档", text)
-
-    return {
-        "filename": filename,
-        "format": fmt_clean,
-        "chars": len(text),
-    }
+    options = options or {}
+    fmt = fmt.strip().lower().lstrip(".")
+    if fmt not in EXPORT_FORMATS:
+        raise FileError("请选择 Word、PDF 或 Markdown。")
+    if not isinstance(content, str) or not content.strip():
+        raise FileError("导出正文不能为空。")
+    if len(content) > MAX_EXPORT_CHARS:
+        raise FileError(f"单次最多导出 {MAX_EXPORT_CHARS} 字，未截断原文。")
+    now = datetime.now()
+    title = title.strip()[:100] or "导出文档"
+    meta = dict(
+        title=title,
+        mode=mode,
+        created=now.timestamp(),
+        chars=len(content),
+        source=source,
+    )
+    additions = []
+    if options.get("date"):
+        additions.append("生成日期 " + now.strftime("%Y-%m-%d"))
+    if options.get("source") and source:
+        additions.append("来源对话 " + source["thread"])
+    text = content
+    if additions:
+        text += "\n\n" + " · ".join(additions)
+    heading = title
+    # 自动推断的首行只用于文件名，避免快捷导出时把首句重复写成标题。
+    if mode != "smart" and not options.get("custom"):
+        heading = ""
+    elif text.lstrip().splitlines()[0].strip() == "# " + title:
+        heading = ""
+    catalog = Catalog(user_id)
+    catalog.prepare()
+    name = _safe_filename(title, fmt)
+    temp = catalog.folder / (".render-" + uuid4().hex + ".tmp")
+    try:
+        _WRITERS[fmt](temp, heading, text, options)
+        if not temp.stat().st_size:
+            raise FileError("文档未生成，请重新导出。")
+    except Exception:
+        temp.unlink(missing_ok=True)
+        raise
+    meta["added_heading"] = bool(heading)
+    key = catalog.publish(temp, name, meta, text)
+    return dict(id=key, filename=name, format=fmt, chars=len(content))

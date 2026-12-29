@@ -92,7 +92,8 @@ def main():
             item = post("spaces/mount", **d)["items"][a]["mounts"][0]
             wait()
             assert len(post("manage/library")["items"]) >= 2
-            print("PASS mount", flush=True)
+            assert post("manage/exports", op="list")["items"] == []
+            print("PASS mount and empty file center", flush=True)
             (docs / "extra.md").write_text("added content", "utf8")
             for _ in range(35):
                 time.sleep(1)

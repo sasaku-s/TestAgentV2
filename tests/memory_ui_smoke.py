@@ -61,7 +61,7 @@ window.addEventListener("load",async()=>{
 """
 
 
-def main():
+def run_browser(mock,check):
     chrome = Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         base = Path(tmp)
@@ -74,12 +74,12 @@ def main():
             .replace('href="/', 'href="')
         )
         for width, theme in [(1300, "light"), (390, "dark")]:
-            before = MOCK.replace(
+            before = mock.replace(
                 "window.confirm", f'localStorage.mode="{theme}";window.confirm'
             )
             index.write_text(
                 page.replace("<head>", "<head>" + before).replace(
-                    "</body>", CHECK + "</body>"
+                    "</body>", check + "</body>"
                 ),
                 "utf8",
             )
@@ -109,4 +109,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    run_browser(MOCK,CHECK)

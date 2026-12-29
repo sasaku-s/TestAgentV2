@@ -119,7 +119,7 @@ const spaces = (() => {
   async function open(){
     if(busy)return note("请先等待当前任务完成");
     clearTimeout(poll);
-    manager.close();dialog.close();
+    fileCenter.close();manager.close();dialog.close();
     if(mobile())body.classList.add("closed");
     body.classList.add("workspaceMode");area.hidden=false;
     $("workspaceBtn").classList.add("chosen");

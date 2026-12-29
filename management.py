@@ -12,6 +12,10 @@ def manage(action, app, s, data):
     if not app:
         return {"setup": True}
     services = app.modules.services
+    if action == "/manage/exports":
+        if "file_manager" not in services:
+            raise InvalidSettings("未启用导出模块。")
+        return services["file_manager"](s, data, app.agent.store)
     if action == "/manage/index":
         return app.index.state
     if action == "/manage/library":

@@ -90,6 +90,47 @@ class Store:
             (s.key, rid, json.dumps(messages_to_dict(messages), ensure_ascii=False)),
         )
 
+    @staticmethod
+    def _completed(messages):
+        if not messages:
+            return False
+        last = messages[-1]
+        if last.type != "ai" or not last.text.strip() or last.tool_calls:
+            return False
+        # 新记录看明确状态，旧记录兼容过去两种由程序写入的结束提示。
+        status = last.response_metadata.get("turn_outcome")
+        if status is not None:
+            return status == "completed"
+        return last.text not in (
+            "本轮已终止，已执行的操作不会回滚。",
+            "已停止本轮执行，请核对已完成的步骤。",
+        )
+
+    def located_history(self, s):
+        """索引使用整轮原序号，包含不显示的工具步骤，跨刷新保持稳定。"""
+        for rid, body in self.execute(
+            "SELECT rid,body FROM turns WHERE sid=? ORDER BY seq", (s.key,)
+        ):
+            turn = messages_from_dict(json.loads(body))
+            completed = self._completed(turn)
+            for i, m in enumerate(turn):
+                yield (
+                    m,
+                    dict(request_id=rid, message_index=i)
+                    if completed and i == len(turn) - 1
+                    else None,
+                )
+
+    def assistant_text(self, s, rid, index):
+        rows = self.execute(
+            "SELECT body FROM turns WHERE sid=? AND rid=?", (s.key, rid)
+        )
+        if rows:
+            turn = messages_from_dict(json.loads(rows[0][0]))
+            if index == len(turn) - 1 and self._completed(turn):
+                return str(turn[index].text)
+        return None
+
     def turns(self, s, after=0, limit=-1):
         rows = self.execute(
             "SELECT seq,body FROM turns WHERE sid=? AND seq>? ORDER BY seq DESC LIMIT ?",

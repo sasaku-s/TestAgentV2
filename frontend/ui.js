@@ -146,7 +146,8 @@ $("theme").onclick = () => {
   body.classList.toggle("dark");
   localStorage.mode = body.classList.contains("dark") ? "dark" : "light";
 };
-function openThread(next) {
+function openThread(next, source = null) {
+  fileCenter.close();
   spaces.close();
   manager.close();
   if (busy) return note("请等待当前任务完成");
@@ -157,7 +158,10 @@ function openThread(next) {
   input.value = "";
   $("chips").textContent = "";
   resize();
-  safe(load);
+  safe(async () => {
+    await load();
+    if (source && next === thread) fileCenter.focus(source);
+  });
 }
 $("new").onclick = () => openThread(crypto.randomUUID());
 function list(target, filter = "") {
@@ -266,6 +270,7 @@ function display(msg) {
       "copy",
     ).title = "复制回复";
     if (msg.metrics) activity.metrics(node, msg.metrics);
+    if (msg.locator && state.modules?.includes("export")) fileCenter.attach(node, msg);
   } else node.textContent = msg.text;
   return node;
 }
@@ -423,25 +428,9 @@ function report(r) {
       : "资料已同步",
   );
 }
-async function downloads() {
-  show("导出文件");
-  const data = await api("files");
-  if (!data.exports.length) el(panel, "p", "暂无文件");
-  for (const name of data.exports) {
-    const n = el(panel, "div", name, "file");
-    btn(n, "下载", async () => {
-      const blob = await (await req("download", { name })).blob();
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = name;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-    });
-  }
-}
 $("files").onclick = () => safe(() => manager.open(false));
 $("memories").onclick = () => safe(() => manager.open(true));
-$("exports").onclick = () => safe(downloads);
+$("exports").onclick = () => safe(fileCenter.open);
 $("add").onclick = () => $("upload").click();
 $("upload").onchange = () =>
   safe(async () => {

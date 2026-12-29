@@ -57,6 +57,7 @@ const manager = (() => {
   async function open(isMemory) {
     if (busy) return note("请等待本轮完成");
     close();
+    fileCenter.close();
     memory = isMemory;
     selected = "";
     tab = 0;

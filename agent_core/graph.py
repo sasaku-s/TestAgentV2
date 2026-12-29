@@ -143,6 +143,9 @@ def build_graph(model, registry, context, store, limits):
             messages = messages + [
                 AIMessage(content="已停止本轮执行，请核对已完成的步骤。")
             ]
+        messages[-1].response_metadata["turn_outcome"] = (
+            "stopped" if state["stop"] else "completed"
+        )
         metrics = totals(messages, state["spent"])
         metrics["contexts"] = [
             m.response_metadata["context_report"]
