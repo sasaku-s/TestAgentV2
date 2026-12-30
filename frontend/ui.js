@@ -360,6 +360,18 @@ function waitPanel(output, e) {
   return () => { clearInterval(timer); box.remove(); };
 }
 
+// 仅根据固定错误码提示操作，不在页面回显远端响应、地址或异常文本。
+const webFailures = {
+  web_url_rejected: "网页地址不允许访问，请检查是否为公网 HTTP 或 HTTPS 链接。",
+  web_http_error: "网页服务拒绝请求或暂时不可用，请检查链接后重试。",
+  web_dns_failed: "域名解析失败，请检查网址和网络。",
+  web_tls_failed: "安全连接失败，请检查网站证书和系统时间。",
+  web_timeout: "网页连接超时，请稍后重试。",
+  web_unsupported_content: "网页读取仅支持文本或 HTML，请换用文章链接。",
+  web_empty_content: "未提取到正文，请尝试其他资料来源。",
+  web_request_failed: "联网请求失败，请检查网络后重试。",
+};
+
 const failures = {
   OverflowError:"输入超过应用总上限，未截断或发送。请调整 V2_INPUT_TOKENS 或缩短输入。",
   auth: "请核对模型地址、密钥和访问权限。",
@@ -414,7 +426,7 @@ async function run(action, data) {
         }
         const ref = e.diagnostic ? " · 错误编号 " + e.diagnostic : "";
         if (e.kind === "turn_failed") note((failures[e.error] || "回复中断，请检查模型配置或重试。") + ref);
-        if (e.kind === "tool_failed") note("工具执行未完成：" + e.name + ref);
+        if (e.kind === "tool_failed") note((Object.hasOwn(webFailures, e.error) ? webFailures[e.error] : "工具执行未完成：" + e.name) + ref);
       }
       scroll();
     }

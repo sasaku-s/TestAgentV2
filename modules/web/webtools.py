@@ -16,6 +16,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from html.parser import HTMLParser
+from typing import ClassVar
 
 from agent_core import Result
 
@@ -115,7 +116,7 @@ class _SafeRedirect(urllib.request.HTTPRedirectHandler):
 
 # ==================== 【块 2】HTML 正文提取与防注入包裹 ====================
 class _TextExtractor(HTMLParser):
-    SKIP = {
+    SKIP: ClassVar[set[str]] = {
         "script",
         "style",
         "noscript",
@@ -127,7 +128,7 @@ class _TextExtractor(HTMLParser):
         "svg",
         "iframe",
     }
-    BLOCK = {
+    BLOCK: ClassVar[set[str]] = {
         "p",
         "div",
         "br",
@@ -186,7 +187,7 @@ def wrap_untrusted(body: str) -> str:
 
 
 # ==================== 【块 3】联网搜索与网页正文读取 ====================
-def web_search(query: str, max_results: int = MAX_RESULTS) -> str:
+def web_search(query: str, max_results: int = MAX_RESULTS) -> str | Result:
     """使用 DuckDuckGo (ddgs) 搜索公网资料，返回带链接与摘要的包裹文本。"""
     clean_query = " ".join(str(query).split())[:200]
     if not clean_query:
@@ -197,9 +198,7 @@ def web_search(query: str, max_results: int = MAX_RESULTS) -> str:
         from ddgs import DDGS
 
         results = DDGS().text(clean_query, max_results=limit)
-    except ImportError:
-        return Result(False, error="web_request_failed")
-    except Exception:
+    except Exception:  # noqa: BLE001 — 搜索供应商异常不得回传原始查询及响应
         return Result(False, error="web_request_failed")
 
     if not results:

@@ -85,7 +85,7 @@ const manager = (() => {
     return sync.status === "running"
       ? "正在增量同步…"
       : sync.status === "partial"
-        ? "部分资料处理失败，请检查需处理项"
+        ? "部分资料未索引，请查看同步记录"
         : sync.finished
           ? "上次同步 " + time(sync.finished)
           : "尚未同步";

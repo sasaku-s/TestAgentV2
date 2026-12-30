@@ -45,7 +45,7 @@ def feedback(fast):
                 ]
         except IndexUnavailable:
             result["supplement_skipped"] = "索引正在同步，仅使用首次检索结果"
-        except Exception:
+        except Exception:  # noqa: BLE001 — 辅助服务失败时保留首次检索并标明降级
             result["rewrite_failed"] = True
         return result
 

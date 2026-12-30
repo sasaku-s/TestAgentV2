@@ -1,8 +1,8 @@
 import json
+from collections.abc import Callable
 from contextlib import nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Callable
 
 from langchain_core.tools import BaseTool, tool
 from langchain_core.utils.function_calling import convert_to_openai_tool
@@ -81,7 +81,7 @@ class Registry:
             validated = schema.model_validate(call["args"], strict=True)
             if not item.allowed(s, validated.model_dump()):
                 return "permission_denied"
-        except Exception:
+        except Exception:  # noqa: BLE001 — 扩展校验异常一律拒绝执行
             return "invalid_arguments"
         return ""
 
@@ -130,7 +130,7 @@ class Registry:
                 _scope.reset(token)
             result = value if isinstance(value, Result) else Result(True, value)
             encoded = json.dumps(vars(result), ensure_ascii=False, allow_nan=False)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 — 工具异常不能触发副作用自动重试
             return Result(
                 False, error="outcome_unknown" if effect else type(exc).__name__
             )

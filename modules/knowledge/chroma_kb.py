@@ -15,7 +15,6 @@ import os
 import re
 import tempfile
 import threading
-from shared import index_progress as progress
 from pathlib import Path
 
 import chromadb
@@ -44,6 +43,8 @@ from config import (
 )
 from modules.knowledge.loaders import load_document
 from modules.knowledge.reranker import rerank_hits
+from shared import index_progress as progress
+from shared.diagnostics import record
 from shared.embedder import embed_docs, embed_query
 from shared.file_manifest import (
     commit_file_hash,
@@ -383,6 +384,55 @@ def _corpus_fingerprint(ids: list[str], docs: list[str], metas: list[dict]) -> s
     return digest.hexdigest()
 
 
+def _source_inventory(existing: dict) -> dict:
+    """一次遍历已有元数据。Chroma 的 ID 唯一，范围、序号和数量共同证明连续性。"""
+    sources = {}
+    for cid, meta in zip(existing["ids"], existing["metadatas"], strict=True):
+        src = meta["source"]
+        digest = meta.get("file_hash")
+        profile = meta.get("chunk_profile")
+        count = 1 if src.startswith("table://") else meta.get("chunk_count")
+        index = meta.get("chunk_index")
+        entry = sources.setdefault(
+            src,
+            {
+                "hash": digest,
+                "profile": profile,
+                "count": count,
+                "ids": [],
+                "complete": True,
+                "missing": None,
+            },
+        )
+        entry["ids"].append(cid)
+        # 旧版缺少总数，或上次写入中断留下不同代的块时，不能只信第一块。
+        if not (
+            type(count) is int
+            and type(index) is int
+            and 0 <= index < count
+            and cid == f"{src}#c{index}"
+            and (digest, profile, count)
+            == (entry["hash"], entry["profile"], entry["count"])
+        ):
+            entry["complete"] = False
+        if index == 0 and meta.get("missing_count"):
+            # 只读取首块的有界页码摘要。损坏则重新解析，不把缓存当作可信输入。
+            total = meta["missing_count"]
+            pages = str(meta.get("missing_sample", ""))[:240].split(",")
+            if (
+                type(total) is int
+                and total > 0
+                and len(pages) == min(total, 20)
+                and all(n.isascii() and n.isdigit() and int(n) > 0 for n in pages)
+            ):
+                entry["missing"] = (total, [int(n) for n in pages])
+            else:
+                entry["complete"] = False
+    for entry in sources.values():
+        entry["complete"] &= len(entry["ids"]) == entry["count"]
+    return sources
+
+
 class ChromaDocumentStore:
     """基于 Chroma + 内存 BM25 的默认单机文档知识库实现。"""
 
@@ -481,8 +531,8 @@ class ChromaDocumentStore:
     def sync(self, force=None) -> dict:
         """
         扫描配置的所有文档目录与上传目录并增量同步（mtime+size 快筛，未命中再算 MD5）。
-        原子时序：解析 -> 切块 -> 先算向量 -> upsert -> 差集删尾块 -> 成功后提交 manifest；
-        任一环节失败则保留旧数据，绝不先删后算。全程持 _sync_lock（不阻塞 search()）。
+        先计算向量，再写入、删尾块、提交指纹。写入之前失败保留旧块；写入之后
+        无跨库事务，靠同步读屏障和下次全量元数据校验恢复。清单只加速文件哈希。
         """
         with self._sync_lock:
             col = self._get_collection()
@@ -490,18 +540,8 @@ class ChromaDocumentStore:
             manifest = load_manifest(manifest_path)
 
             existing = col.get(include=["metadatas"])
-            old_by_source: dict[str, dict] = {}
-            for cid, meta in zip(existing["ids"], existing["metadatas"], strict=True):
-                src = meta.get("source", "")
-                entry = old_by_source.setdefault(
-                    src,
-                    {
-                        "hash": meta.get("file_hash"),
-                        "profile": meta.get("chunk_profile"),
-                        "ids": [],
-                    },
-                )
-                entry["ids"].append(cid)
+            old_by_source = _source_inventory(existing)
+            job = progress.current.get()
 
             current_sources: set[str] = set()
             updated_files = 0
@@ -514,7 +554,13 @@ class ChromaDocumentStore:
                 suffix = doc_file.suffix.lower()
                 current_sources.add(rel_path)
                 selected = progress.selected(rel_path)
+                old = old_by_source.get(rel_path)
                 if selected is False:
+                    # 局部重试不能把未修复的损坏索引重新开放给查询。
+                    if old and not old["complete"]:
+                        raise progress.ReconcileRequired()
+                    if job and old and old["missing"]:
+                        job.page_warning(rel_path, *old["missing"])
                     continue
 
                 try:
@@ -532,10 +578,13 @@ class ChromaDocumentStore:
                     and not (
                         force and force.endswith("/") and rel_path.startswith(force)
                     )
-                    and rel_path in old_by_source
-                    and old_by_source[rel_path]["hash"] == file_hash
-                    and old_by_source[rel_path].get("profile") == CHUNK_PROFILE
+                    and old
+                    and old["complete"]
+                    and old["hash"] == file_hash
+                    and old["profile"] == CHUNK_PROFILE
                 ):
+                    if job and old["missing"]:
+                        job.page_warning(rel_path, *old["missing"])
                     commit_file_hash(manifest, rel_path, candidate_entry)
                     skipped_files += 1
                     continue
@@ -543,9 +592,7 @@ class ChromaDocumentStore:
                 try:
                     progress.tick("parse")
                     sections = load_document(doc_file)
-                    job = progress.current.get()
-                    if job and sections and "missing_pages" in sections[0]:
-                        job.page_warning(rel_path, *sections[0]["missing_pages"])
+                    missing = sections[0].get("missing_pages") if sections else None
                     progress.tick("split")
                     pieces = split_sections_to_chunks(doc_file.stem, sections)
                     if pieces:
@@ -560,9 +607,16 @@ class ChromaDocumentStore:
                                 "file_hash": file_hash,
                                 "doc_type": suffix,
                                 "chunk_profile": CHUNK_PROFILE,
+                                "chunk_count": len(pieces),
                             }
                             for i, p in enumerate(pieces)
                         ]
+                        # 覆写零值，兼容合并元数据的后端，防止换成完整 PDF 后残留旧告警。
+                        count, pages = missing or (0, [])
+                        metas[0].update(
+                            missing_count=count,
+                            missing_sample=",".join(map(str, pages)),
+                        )
                         # 最易失败的网络调用最先执行；失败即跳过，旧块原封不动
                         embeddings = progress.vectors(embed_docs, docs)
                         progress.writing()
@@ -582,6 +636,8 @@ class ChromaDocumentStore:
                         if stale_ids:
                             col.delete(ids=stale_ids)
                         commit_file_hash(manifest, rel_path, candidate_entry)
+                        if job and missing:
+                            job.page_warning(rel_path, *missing)
                         updated_files += 1
                         kb_mutated = True
                     else:
@@ -594,9 +650,6 @@ class ChromaDocumentStore:
                             kb_mutated = True
                         commit_file_hash(manifest, rel_path, candidate_entry)
                 except Exception as exc:
-                    logger.warning(
-                        "sync_doc_update_failed file=%s err=%s", rel_path, exc
-                    )
                     if isinstance(exc, progress.Cancelled):
                         raise
                     progress.failure(rel_path, exc)
@@ -616,6 +669,7 @@ class ChromaDocumentStore:
                         progress.tick("schema")
                         if (
                             src in old_by_source
+                            and old_by_source[src]["complete"]
                             and old_by_source[src]["hash"] == card["schema_hash"]
                         ):
                             continue
@@ -650,11 +704,6 @@ class ChromaDocumentStore:
                             updated_files += 1
                             kb_mutated = True
                         except Exception as exc:
-                            logger.warning(
-                                "sync_schema_card_failed table=%s err=%s",
-                                card["table_name"],
-                                exc,
-                            )
                             if isinstance(exc, progress.Cancelled):
                                 raise
                             progress.failure(src, exc)
@@ -685,8 +734,9 @@ class ChromaDocumentStore:
                 try:
                     with self._bm25_lock:
                         self._bm25_cache = self._build_bm25_index()
-                except Exception as exc:
-                    logger.warning("bm25_warm_swap_failed err=%s", exc)
+                except Exception as exc:  # noqa: BLE001 — 缓存故障不撤销已提交的数据
+                    # 预热失败时下次读取重建，诊断仅记录分类，禁止输出原文。
+                    record("index", "knowledge", exc=exc)
                     self._bm25_cache = None
 
             return {
@@ -717,7 +767,7 @@ class ChromaDocumentStore:
         except FileNotFoundError:
             return None
         except (OSError, ValueError) as exc:
-            logger.warning("bm25_cache_load_failed path=%s err=%s", path, exc)
+            record("index", "knowledge", exc=exc)
             return None
 
         if not isinstance(raw, dict):
@@ -778,7 +828,7 @@ class ChromaDocumentStore:
                 json.dump(payload, fh, ensure_ascii=False, separators=(",", ":"))
             os.replace(tmp_path, path)
         except OSError as exc:
-            logger.warning("bm25_cache_save_failed path=%s err=%s", path, exc)
+            record("index", "knowledge", exc=exc)
             if tmp_path is not None:
                 try:
                     tmp_path.unlink(missing_ok=True)
@@ -1041,8 +1091,7 @@ class ChromaDocumentStore:
             for h in final_hits:
                 h["short_circuited"] = False
             logger.info(
-                "hybrid_search query=%r kw=%d vec=%d rrf=%d -> rerank top=%d",
-                query,
+                "hybrid_search kw=%d vec=%d rrf=%d -> rerank top=%d",
                 len(kw_hits),
                 len(vec_hits),
                 len(top_candidates),
@@ -1054,7 +1103,7 @@ class ChromaDocumentStore:
 
         if high_confidence:
             logger.info(
-                "hybrid_search query=%r high_confidence shortcut (skip rerank)", query
+                "hybrid_search high_confidence shortcut (skip rerank)"
             )
         diverse_hits = self._diversify_by_source(
             candidates, top_k=top_k, max_per_source=2

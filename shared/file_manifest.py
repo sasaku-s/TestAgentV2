@@ -40,8 +40,8 @@ def load_manifest(path: Path) -> dict:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return empty
-    except (OSError, ValueError) as exc:
-        logger.warning("file_manifest_load_failed path=%s err=%s", path, exc)
+    except (OSError, ValueError):
+        logger.warning("file_manifest_load_failed")
         return empty
 
     if (
@@ -96,8 +96,8 @@ def save_manifest(path: Path, manifest: dict) -> bool:
         os.replace(tmp_path, path)
         manifest["_dirty"] = False
         return True
-    except OSError as exc:
-        logger.warning("file_manifest_save_failed path=%s err=%s", path, exc)
+    except OSError:
+        logger.warning("file_manifest_save_failed")
         if tmp_path is not None:
             try:
                 tmp_path.unlink(missing_ok=True)

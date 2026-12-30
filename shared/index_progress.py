@@ -4,8 +4,10 @@ import time
 from contextvars import ContextVar
 from threading import Event, Lock, get_ident
 from uuid import uuid4
-from .diagnostics import record
+
 from agent_core.retry import RequestFailure
+
+from .diagnostics import record
 
 current = ContextVar("index_job", default=None)
 
@@ -64,39 +66,41 @@ class Job:
     def snapshot(self):
         with self.lock:
             now = self.end or time.monotonic()
-            return dict(
-                job=self.id,
-                started_at=self.started,
-                elapsed=int(now - self.start),
-                heartbeat_age=int(now - self.beat),
-                progress_age=int(now - self.progress),
-                stalled=not self.end and now - self.progress >= 120,
-                cancelling=self.stop.is_set() and not self.end,
-                phase=self.phase,
-                issues=list(self.issues),
-                page_warnings=list(self.page_warnings),
-                pages_without_text=self.pages_without_text,
-                total_files=self.total,
-                processed_files=self.processed,
-                total_chunks=self.chunks,
-                embedded_chunks=self.embedded,
-                retries=self.retries,
-                timeouts=self.timeouts,
-                waits=list(self.waits.values()),
-                failures=self.details[:100],
-                failure_count=sum(map(len, self.failed.values())),
-            )
+            return {
+                "job": self.id,
+                "started_at": self.started,
+                "elapsed": int(now - self.start),
+                "heartbeat_age": int(now - self.beat),
+                "progress_age": int(now - self.progress),
+                "stalled": not self.end and now - self.progress >= 120,
+                "cancelling": self.stop.is_set() and not self.end,
+                "phase": self.phase,
+                "issues": list(self.issues),
+                "page_warnings": list(self.page_warnings),
+                "pages_without_text": self.pages_without_text,
+                "total_files": self.total,
+                "processed_files": self.processed,
+                "total_chunks": self.chunks,
+                "embedded_chunks": self.embedded,
+                "retries": self.retries,
+                "timeouts": self.timeouts,
+                "waits": list(self.waits.values()),
+                "failures": self.details[:100],
+                "failure_count": sum(map(len, self.failed.values())),
+            }
 
     def page_warning(self, source, count, pages):
         """仅供本机同步页展示，部分无文字页不阻止可读内容入库。"""
         with self.lock:
             self.pages_without_text += count
             if len(self.page_warnings) < 100:
-                self.page_warnings.append(dict(source=source, count=count, pages=pages))
+                self.page_warnings.append(
+                    {"source": source, "count": count, "pages": pages}
+                )
 
     def issue(self, area, code, ref):
         with self.lock:
-            self.issues.append(dict(stage=area, reason=code, ref=ref))
+            self.issues.append({"stage": area, "reason": code, "ref": ref})
 
     def failure(self, source, exc):
         self.tick()
@@ -128,13 +132,13 @@ class Job:
         if len(self.details) < 100:
             with self.lock:
                 self.details.append(
-                    dict(
-                        stage=self.stage,
-                        source=source,
-                        reason=reason,
-                        ref=ref,
-                        phase=self.phase,
-                    )
+                    {
+                        "stage": self.stage,
+                        "source": source,
+                        "reason": reason,
+                        "ref": ref,
+                        "phase": self.phase,
+                    }
                 )
 
 

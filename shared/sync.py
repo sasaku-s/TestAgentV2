@@ -1,14 +1,14 @@
 """Single-flight indexing with per-module read leases. No network work under the condition."""
 
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 from threading import Condition
-import time
 
-from shared.diagnostics import record
 from shared import index_progress as progress
+from shared.diagnostics import record
 
 
 class Sync:
@@ -60,6 +60,9 @@ class Sync:
                     parts.append(label + "索引暂不可用，请说明限制，不得声称已检索。")
                 elif name in self.fallback:
                     parts.append(label + "正在使用上次完整索引，引用时请提示可能过期。")
+            # 部分页可读时仍允许检索，提示模型不能据此断言全文没有相关条款。
+            if self.state.get("pages_without_text") and "knowledge" not in self.blocked:
+                parts.append("部分 PDF 页面未提取到文字，引用时请说明检索范围有限。")
             return "".join(parts)
 
     def report(self):
@@ -122,7 +125,7 @@ class Sync:
             # 先关闭新读取入口，再由工作线程等待已获准的读者完成。
             self.blocked = set(self.names)
             self.fallback = set()
-            self.state = dict(status="running", completed=[], stage="scan")
+            self.state = {"status": "running", "completed": [], "stage": "scan"}
             self.task = self.pool.submit(self._execute, self.job, force)
             return self.task
 
@@ -163,9 +166,10 @@ class Sync:
             ):
                 ref = record("index", "workspace", "missing")
                 job.issue("workspace", "missing", ref)
-                results["mounts" if missing else "sources"] = dict(
-                    failed_files=1, error="资料目录不可用，旧索引已保留 " + ref
-                )
+                results["mounts" if missing else "sources"] = {
+                    "failed_files": 1,
+                    "error": "资料目录不可用，旧索引已保留 " + ref,
+                }
                 return results
             for name, module in sorted(
                 self.modules.items.items(), key=lambda x: x[1].sync_order
@@ -175,9 +179,11 @@ class Sync:
                 job.tick("scan", True)
                 job.stage = name
                 with self.lock:
-                    self.state = dict(
-                        status="running", stage=name, completed=list(results)
-                    )
+                    self.state = {
+                        "status": "running",
+                        "stage": name,
+                        "completed": list(results),
+                    }
                 try:
                     if (
                         job.targets is not None
@@ -214,7 +220,7 @@ class Sync:
                             self.verified.discard(name)
                 except progress.Cancelled:
                     raise
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 — 隔离模块异常并阻止读取半成品
                     self.verified.discard(name)
                     ref = record("index", name, exc=exc)
                     job.issue(
@@ -224,20 +230,22 @@ class Sync:
                         else "failed",
                         ref,
                     )
-                    results[name] = dict(
-                        failed_files=1, error=type(exc).__name__ + " " + ref
-                    )
+                    results[name] = {
+                        "failed_files": 1,
+                        "error": type(exc).__name__ + " " + ref,
+                    }
             status = (
                 "partial"
-                if any(x.get("failed_files") for x in results.values())
+                if job.pages_without_text
+                or any(x.get("failed_files") for x in results.values())
                 else "done"
             )
         except progress.Cancelled:
             status = "cancelled"
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 — 任务边界统一转为脱敏失败报告
             ref = record("index", "workspace", exc=exc)
             job.issue("workspace", "failed", ref)
-            results["workspace"] = dict(failed_files=1, error="扫描失败 " + ref)
+            results["workspace"] = {"failed_files": 1, "error": "扫描失败 " + ref}
         finally:
             progress.current.reset(token)
             record(
@@ -250,9 +258,12 @@ class Sync:
                 self.verified.difference_update(self.blocked)
                 self.previous = results
 
-                self.state = dict(
-                    status=status, finished=int(time.time()), stats=results
-                )
+                self.state = {
+                    "status": status,
+                    "finished": int(time.time()),
+                    "stats": results,
+                    "pages_without_text": job.pages_without_text,
+                }
                 self.lock.notify_all()
         return results
 

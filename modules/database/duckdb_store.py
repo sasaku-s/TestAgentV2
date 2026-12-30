@@ -10,10 +10,8 @@ import fnmatch
 import hashlib
 import io
 import json
-import logging
 import re
 import threading
-from shared import index_progress as progress
 import time
 from pathlib import Path
 
@@ -30,6 +28,7 @@ from config import (
     UPLOAD_DIR,
 )
 from modules.database.sql_guard import validate_readonly_sql
+from shared import index_progress as progress
 from shared.file_manifest import (
     commit_file_hash,
     inspect_file_hash,
@@ -37,8 +36,6 @@ from shared.file_manifest import (
     prune_manifest,
     save_manifest,
 )
-
-logger = logging.getLogger("rag_agent")
 
 TABULAR_MANIFEST_FILENAME = "_tabular_manifest.json"
 _SUMMARY_LABELS = {"合计", "总计", "小计", "total", "grand total", "subtotal"}
@@ -409,9 +406,6 @@ class DuckDBTableStore:
                         progress.tick("parse")
                         parsed_sheets = self._parse_file_sheets(file_path)
                     except Exception as exc:
-                        logger.warning(
-                            "tabular_parse_failed file=%s err=%s", rel_path, exc
-                        )
                         if isinstance(exc, progress.Cancelled):
                             raise
                         progress.failure(rel_path, exc)
@@ -487,16 +481,11 @@ class DuckDBTableStore:
                             )
                         conn.execute("COMMIT")
                     except Exception as exc:
-                        try:
-                            conn.execute("ROLLBACK")
-                        except Exception:
-                            pass
-                        # 回滚内存侧的表名避让状态，防止同批次后续文件撞名
+                        # 开始事务前可能已取消；回滚本身失败则中止本轮，不复用状态不明的连接。
                         if saved_used_names is not None:
+                            conn.execute("ROLLBACK")
+                            # 同步恢复内存侧的表名避让状态，防止后续文件撞名。
                             used_table_names = saved_used_names
-                        logger.warning(
-                            "tabular_ingest_failed file=%s err=%s", rel_path, exc
-                        )
                         if isinstance(exc, progress.Cancelled):
                             raise
                         progress.failure(rel_path, exc)
@@ -618,7 +607,7 @@ class DuckDBTableStore:
                 f'提示：如需统计、汇总或筛选该表精确数据，请调用 query_data_table(source="local", sql="SELECT ... FROM {tbl_name} ...")。'
             )
             schema_hash = hashlib.md5(
-                f"{fhash}:{card_text}".encode("utf-8")
+                f"{fhash}:{card_text}".encode()
             ).hexdigest()
             cards.append(
                 {

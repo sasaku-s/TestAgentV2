@@ -10,7 +10,7 @@ window.fetch=async(path,req)=>{
  const data=JSON.parse(req.body);
  if(path==="/manage/index-control"){
    calls.push([data.job,data.op]);
-   Object.assign(indexFixture,{status:"partial",stalled:false,retryable:true,job:"job2",waits:[],failure_count:1,failures:[{source:"模拟.txt",phase:"parse",reason:"PermissionError",ref:"1234"}]});
+   Object.assign(indexFixture,{status:"partial",stalled:false,retryable:true,job:"job2",waits:[],pages_without_text:1,page_warnings:[{source:"模拟.pdf",count:1,pages:[2]}],failure_count:1,failures:[{source:"模拟.txt",phase:"parse",reason:"PermissionError",ref:"1234"}]});
  }
  const responses={
   "/setup/status":{}, "/spaces/list":{active:"one",items:{one:{name:"模拟工作区",mounts:[]}}},
@@ -39,6 +39,7 @@ window.addEventListener("load",async()=>{
    if(!panel().textContent.includes("API 限流")||panel().scrollWidth>panel().clientWidth+1)throw Error("progress");
    await click("取消同步");
    if(!panel().textContent.includes("模拟.txt"))throw Error("detail");
+   if(!panel().textContent.includes("模拟.pdf")||!panel().textContent.includes("页码 2"))throw Error("PDF warning");
    await click("仅重试失败文件");
    if(calls.flat().join()!=="job1,cancel,job2,retry")throw Error("job");
    document.title="PASS";

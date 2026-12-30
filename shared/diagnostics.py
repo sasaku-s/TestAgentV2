@@ -26,19 +26,27 @@ EVENTS = {
     "stream",
     "disconnect",
 }
-CODES = set(
-    """auth quota rate_limit wait_budget network invalid_request unfinished cancelled
-temporary NoTextLayer BadZipFile InvalidInputException IOException FileDataError starting invalid_arguments outcome_unknown missing configuration failed other ok blocked
-TimeoutError ConnectionError PermissionError FileNotFoundError ValueError KeyError
-AttributeError RuntimeError ImportError ModuleNotFoundError TypeError IndexError
-InvalidSettings OSError OperationalError OverflowError UnicodeDecodeError JSONDecodeError
-APIError BadRequestError NotFoundError RateLimitError AuthenticationError APITimeoutError""".split()
-)
-AREAS = set(
-    """desktop agent_core shared modules workspace config app management registry
-chat retry resume state upload download manage spaces setup sync files online
-list_data_tables describe_table query_data_table export_document_tool recall_user_facts clear_my_memories web_search_tool fetch_webpage_tool knowledge memory database export web other""".split()
-)
+CODES = {
+    "auth", "quota", "rate_limit", "wait_budget", "network", "invalid_request",
+    "unfinished", "cancelled", "web_url_rejected", "web_http_error", "web_dns_failed",
+    "web_tls_failed", "web_timeout", "web_unsupported_content", "web_empty_content",
+    "web_request_failed", "temporary", "NoTextLayer", "BadZipFile", "InvalidInputException",
+    "IOException", "FileDataError", "starting", "invalid_arguments", "outcome_unknown",
+    "missing", "configuration", "failed", "other", "ok", "blocked", "TimeoutError",
+    "ConnectionError", "PermissionError", "FileNotFoundError", "ValueError", "KeyError",
+    "AttributeError", "RuntimeError", "ImportError", "ModuleNotFoundError", "TypeError",
+    "IndexError", "InvalidSettings", "OSError", "OperationalError", "OverflowError",
+    "UnicodeDecodeError", "JSONDecodeError", "APIError", "BadRequestError", "NotFoundError",
+    "RateLimitError", "AuthenticationError", "APITimeoutError",
+}
+AREAS = {
+    "desktop", "agent_core", "shared", "modules", "workspace", "config", "app",
+    "management", "registry", "chat", "retry", "resume", "state", "upload", "download",
+    "manage", "spaces", "setup", "sync", "files", "online", "list_data_tables",
+    "describe_table", "query_data_table", "export_document_tool", "recall_user_facts",
+    "clear_my_memories", "web_search_tool", "fetch_webpage_tool", "knowledge", "memory",
+    "database", "export", "web", "other",
+}
 _lock = threading.Lock()
 _active = None
 
@@ -117,12 +125,13 @@ def valid(row):
     )
 
 
-SOURCES = set(
-    """other desktop.py management.py config.py app.py registry.py agent.py graph.py
-tools.py execution.py session.py retry.py sync.py model_settings.py runtime.py host.py
-catalog.py scanner.py service.py exporter.py database.py repository.py retrieval.py
-context.py models.py embedder.py http_client.py""".split()
-)
+SOURCES = {
+    "other", "desktop.py", "management.py", "config.py", "app.py", "registry.py",
+    "agent.py", "graph.py", "tools.py", "execution.py", "session.py", "retry.py", "sync.py",
+    "model_settings.py", "runtime.py", "host.py", "catalog.py", "scanner.py", "service.py",
+    "exporter.py", "database.py", "repository.py", "retrieval.py", "context.py",
+    "models.py", "embedder.py", "http_client.py", "chroma_kb.py", "duckdb_store.py",
+}
 
 
 def record(event, area="desktop", code="ok", exc=None):
@@ -151,8 +160,8 @@ def record(event, area="desktop", code="ok", exc=None):
         if valid(row):
             _active.append((row + "\n").encode("ascii"))
             return ref
-    except Exception:
-        pass
+    except Exception:  # noqa: BLE001 — 诊断故障不能覆盖原异常，也不能递归写日志
+        return ""
     return ""
 
 
