@@ -213,7 +213,7 @@ MIN_CHUNK_CHARS = min(max(1, _MIN_CHUNK_CHARS_RAW), CHUNK_SIZE)
 
 # 切块方案指纹：写入每个 chunk 元数据。参数变化或切块算法升级时 sync() 自动检测
 # 并重切全部文档；参数未变时二次 sync() 依旧按 file_hash 命中跳过。
-CHUNK_PROFILE = f"r1:{CHUNK_SIZE}:{CHUNK_OVERLAP}:{MIN_CHUNK_CHARS}"
+CHUNK_PROFILE = f"r2:{CHUNK_SIZE}:{CHUNK_OVERLAP}:{MIN_CHUNK_CHARS}"
 
 HYBRID_RECALL_K = 20  # BM25 和向量检索各召回前 20 条（必须明显大于最终 TOP_K）
 RRF_K = 60  # RRF 倒数排名融合平滑常数：score += 1 / (60 + rank)

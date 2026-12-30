@@ -6,13 +6,13 @@
 
 import csv
 import io
-import logging
 import re
 from pathlib import Path
 
-from config import MIN_CHUNK_CHARS
 
-logger = logging.getLogger("rag_agent")
+class NoTextLayer(ValueError):
+    """无法判断无文字层文件是否真的为空，不允许覆盖旧索引。"""
+
 
 # markdown文件 与原版相同
 _SKIP_MD_SECTIONS = {"相关", "更新记录"}
@@ -54,7 +54,7 @@ def load_markdown(path: Path) -> list[dict]:
             sec_title = lines[0].strip()
             sec_body = "\n".join(lines[1:]).strip()
 
-        if sec_title in _SKIP_MD_SECTIONS or len(sec_body) < MIN_CHUNK_CHARS:
+        if sec_title in _SKIP_MD_SECTIONS or not sec_body:
             continue
         result.append({"section": sec_title, "text": sec_body})
     return result
@@ -62,32 +62,32 @@ def load_markdown(path: Path) -> list[dict]:
 
 def load_txt(path: Path) -> list[dict]:
     text = _read_text_fallback(path).strip()
-    if len(text) < MIN_CHUNK_CHARS:
+    if not text:
         return []
     # 纯文本没有标题，直接整篇交给下游 _slide_split 做滑动窗口切块
     return [{"section": "正文", "text": text}]
 
 
 def load_pdf(path: Path) -> list[dict]:
-    import fitz  # PyMuPDF
+    import pymupdf as fitz  # PyMuPDF
 
     result = []
-    total_chars = 0
+    # 逐页区分短文本与无文本页。限制报告长度，避免大文件撑大状态响应。
+    missing = []
+    count = 0
     with fitz.open(str(path)) as doc:
-        page_count = len(doc)
         for page_num, page in enumerate(doc, start=1):
             text = page.get_text("text").strip()
-            total_chars += len(text)
-            if len(text) >= MIN_CHUNK_CHARS:
+            if text:
                 result.append({"section": f"第 {page_num} 页", "text": text})
-
-    if page_count > 0 and total_chars < MIN_CHUNK_CHARS:
-        logger.warning(
-            "pdf_possibly_scanned file=%s pages=%d chars=%d（疑似扫描版 PDF，纯文本提取为空）",
-            path.name,
-            page_count,
-            total_chars,
-        )
+            else:
+                count += 1
+                if len(missing) < 20:
+                    missing.append(page_num)
+    if not result:
+        raise NoTextLayer()
+    if count:
+        result[0]["missing_pages"] = (count, missing)
     return result
 
 
@@ -117,7 +117,7 @@ def load_docx(path: Path) -> list[dict]:
 
     def _flush():
         content = "\n".join(buf).strip()
-        if len(content) >= MIN_CHUNK_CHARS:
+        if content:
             result.append({"section": current_section, "text": content})
         buf.clear()
 
@@ -139,6 +139,9 @@ def load_docx(path: Path) -> list[dict]:
                 buf.append(tbl_md)
 
     _flush()
+    # 图片型 Word 同样可能携带正文，不能把提取失败当作用户清空。
+    if not result and doc.element.xpath(".//w:drawing | .//w:pict"):
+        raise NoTextLayer()
     return result
 
 
@@ -163,7 +166,7 @@ def _rows_to_sections(
             if pairs:
                 lines.append(" | ".join(pairs))
         text = "\n".join(lines).strip()
-        if len(text) >= MIN_CHUNK_CHARS:
+        if text:
             row_from = start + 2  # Excel 行号（第 1 行是表头）
             row_to = start + len(batch) + 1
             result.append(

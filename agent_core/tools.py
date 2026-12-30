@@ -17,6 +17,15 @@ def turn_origin():
     return _origin.get()
 
 
+# 与调用身份一样按执行上下文隔离，兼容已有四参数 after 回调。
+_read_lease = ContextVar("tool_read_lease", default=nullcontext)
+
+
+def read_lease():
+    """后处理等待外部服务结束后，重新申请当前工具的读权限。"""
+    return _read_lease.get()()
+
+
 _scope = ContextVar("agent_scope")
 
 
@@ -110,7 +119,12 @@ class Registry:
                         for msg in turn
                         if msg.type in ("human", "ai") and msg.text
                     ]
-                    value = item.after(value, call, messages, previous)
+                    # 后处理可等待模型，只有真正补读索引时才重新取得租约。
+                    lease_token = _read_lease.set(item.lease)
+                    try:
+                        value = item.after(value, call, messages, previous)
+                    finally:
+                        _read_lease.reset(lease_token)
             finally:
                 _origin.reset(source)
                 _scope.reset(token)

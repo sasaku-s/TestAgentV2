@@ -21,7 +21,7 @@ def load():
 st.title("TestAgent V2")
 if not config.LLM_API_KEY:
     st.info(
-        "请将项目内 .env.example 复制为 .env，填写模型地址、名称和 LLM_API_KEY 后重启。"
+        "请通过环境变量或项目目录下的 .env 设置 LLM_BASE_URL、LLM_MODEL 和 LLM_API_KEY 后重启。"
     )
     st.stop()
 app = load()

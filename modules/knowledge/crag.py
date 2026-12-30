@@ -2,7 +2,9 @@ import json
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
+from agent_core.tools import read_lease
 from config import CRAG_MIN_SCORE, KB_TOP_K
+from shared.sync import IndexUnavailable
 
 from .store import get_document_store
 
@@ -35,10 +37,14 @@ def feedback(fast):
             )
             query = str(reply.text).strip()[:300]
             if query and query != prompt["query"]:
-                hits = get_document_store().search(query=query, top_k=KB_TOP_K)
+                # 改写期间同步可能已启动，拒绝在写入中读取半成品。
+                with read_lease():
+                    hits = get_document_store().search(query=query, top_k=KB_TOP_K)
                 result["supplement"] = [
                     {k: h.get(k) for k in ("title", "section", "content")} for h in hits
                 ]
+        except IndexUnavailable:
+            result["supplement_skipped"] = "索引正在同步，仅使用首次检索结果"
         except Exception:
             result["rewrite_failed"] = True
         return result

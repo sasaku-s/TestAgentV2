@@ -42,6 +42,8 @@ class Job:
         self.phase = "scan"
         self.failed = {}
         self.details = []
+        self.page_warnings = []
+        self.pages_without_text = 0
         self.waits = {}
         self.total = self.processed = self.chunks = self.embedded = self.retries = 0
         self.changed = set()
@@ -72,6 +74,8 @@ class Job:
                 cancelling=self.stop.is_set() and not self.end,
                 phase=self.phase,
                 issues=list(self.issues),
+                page_warnings=list(self.page_warnings),
+                pages_without_text=self.pages_without_text,
                 total_files=self.total,
                 processed_files=self.processed,
                 total_chunks=self.chunks,
@@ -82,6 +86,13 @@ class Job:
                 failures=self.details[:100],
                 failure_count=sum(map(len, self.failed.values())),
             )
+
+    def page_warning(self, source, count, pages):
+        """仅供本机同步页展示，部分无文字页不阻止可读内容入库。"""
+        with self.lock:
+            self.pages_without_text += count
+            if len(self.page_warnings) < 100:
+                self.page_warnings.append(dict(source=source, count=count, pages=pages))
 
     def issue(self, area, code, ref):
         with self.lock:
@@ -101,6 +112,7 @@ class Job:
             "PermissionError",
             "FileNotFoundError",
             "UnicodeDecodeError",
+            "NoTextLayer",
             "BadZipFile",
             "ValueError",
             "RuntimeError",

@@ -76,7 +76,8 @@ class Sync:
         # 报告只包含数字和固定分类。文件相对路径仅在本机同步页展示。
         report = self.report()
         report.pop("stats", None)
-        report["app_version"] = "2.2.3"
+        report.pop("page_warnings", None)
+        report["app_version"] = "2.2.4"
         report["failures"] = [
             {k: v for k, v in row.items() if k != "source"}
             for row in report.get("failures", [])

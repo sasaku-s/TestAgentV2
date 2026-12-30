@@ -247,7 +247,21 @@ def _greedy_pack(units: list[str], size: int, overlap: int) -> list[str]:
             buf_len += len(unit)
     if buf:
         pieces.append("".join(buf))
-    return [p.strip() for p in pieces if len(p.strip()) >= MIN_CHUNK_CHARS]
+    # 短尾块可能包含唯一的结论。尽量在同一章节内合并，不能超出上限。
+    packed = []
+    for piece in pieces:
+        text = piece.strip()
+        if not text:
+            continue
+        if (
+            packed
+            and min(len(text), len(packed[-1])) < MIN_CHUNK_CHARS
+            and len(packed[-1]) + 1 + len(text) <= size
+        ):
+            packed[-1] += "\n" + text
+        else:
+            packed.append(text)
+    return packed
 
 
 def _recursive_split(
@@ -322,7 +336,7 @@ def split_sections_to_chunks(title: str, sections: list[dict]) -> list[dict]:
     for sec in sections:
         sec_title = sec["section"]
         sec_body = sec["text"].strip()
-        if len(sec_body) < MIN_CHUNK_CHARS:
+        if not sec_body:
             continue
         for sub_text in _slide_split(sec_body):
             chunks.append(
@@ -529,6 +543,9 @@ class ChromaDocumentStore:
                 try:
                     progress.tick("parse")
                     sections = load_document(doc_file)
+                    job = progress.current.get()
+                    if job and sections and "missing_pages" in sections[0]:
+                        job.page_warning(rel_path, *sections[0]["missing_pages"])
                     progress.tick("split")
                     pieces = split_sections_to_chunks(doc_file.stem, sections)
                     if pieces:

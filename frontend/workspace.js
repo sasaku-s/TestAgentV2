@@ -118,7 +118,7 @@ const spaces = (() => {
   }
   const labels={running:"正在同步",done:"同步完成",partial:"部分失败",idle:"等待同步",cancelled:"已取消"};
   const phases={scan:"扫描目录",hash:"核对文件",parse:"解析文件",split:"文档分块",api:"等待向量 API",embed:"计算向量",schema:"表结构",write:"写入索引",bm25:"构建关键词索引",finish:"校验结果",readers:"等待已有检索完成"};
-  const reasons={missing:"资料目录不可用，已保留旧索引",reconcile:"清单已变化，请点击立即同步",auth:"鉴权失败",quota:"服务额度不足",network:"网络中断或超时",temporary:"服务暂不可用",rate_limit:"API 限流",capacity:"本地配额等待",wait_budget:"超出等待预算",PermissionError:"文件访问被拒绝",FileNotFoundError:"文件已移走，请立即同步",BadZipFile:"文档容器损坏",FileDataError:"文档无法解析",TimeoutError:"请求超时",failed:"处理失败"};
+  const reasons={NoTextLayer:"未提取到文字，疑似扫描件，请先识别文字再重试",missing:"资料目录不可用，已保留旧索引",reconcile:"清单已变化，请点击立即同步",auth:"鉴权失败",quota:"服务额度不足",network:"网络中断或超时",temporary:"服务暂不可用",rate_limit:"API 限流",capacity:"本地配额等待",wait_budget:"超出等待预算",PermissionError:"文件访问被拒绝",FileNotFoundError:"文件已移走，请立即同步",BadZipFile:"文档容器损坏",FileDataError:"文档无法解析",TimeoutError:"请求超时",failed:"处理失败"};
   const reason=key=>reasons[key]||key;
   const moduleName=key=>({knowledge:"文档",database:"表格",scan:"准备"})[key]||key;
   function headline(x){
@@ -179,6 +179,8 @@ const spaces = (() => {
       if(x.fallback.length)el(box,"p",x.fallback.map(moduleName).join("、")+"沿用上次完整索引，内容可能过期。");
       if(x.status==="running"&&!x.cancelling)btn(box,"取消同步",()=>control("cancel",x),"mini");
       if(x.retryable)btn(box,"仅重试失败文件",()=>control("retry",x),"primary");
+      if(x.pages_without_text)el(box,"p","本轮解析有 "+x.pages_without_text+" 页未提取到文字，最多显示 100 份文件，每份显示前 20 个页码。");
+      for(const w of x.page_warnings||[])el(box,"p",w.source+" · "+w.count+" 页无文字，已跳过页码 "+w.pages.join("、")+(w.count>w.pages.length?"…":""));
       for(const issue of x.issues||[])el(box,"p",moduleName(issue.stage)+" · "+reason(issue.reason)+(issue.ref?" · 编号 "+issue.ref:""));
       if(x.failure_count)el(box,"p","失败 "+x.failure_count+" 项，最多显示前 100 项");
       for(const f of x.failures)el(box,"p",f.source+" · "+(phases[f.phase]||f.phase)+" · "+reason(f.reason)+(f.ref?" · 编号 "+f.ref:""));
