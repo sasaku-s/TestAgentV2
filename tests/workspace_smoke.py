@@ -94,7 +94,7 @@ def main():
             assert len(post("manage/library")["items"]) >= 2
             assert post("manage/exports", op="list")["items"] == []
             report=post("manage/index-report")
-            assert report["app_version"]=="2.2.4" and report["status"]=="done"
+            assert report["app_version"]=="2.3.0" and report["status"]=="done"
             assert report["processed_files"]==2 and "stats" not in report
             print("PASS mount, index report and empty file center", flush=True)
             (docs / "extra.md").write_text("added content", "utf8")
