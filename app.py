@@ -55,8 +55,12 @@ class Application:
             + list(extra_tools),
             recalls=[m.recall for m in entries if m.recall],
             providers=[self.index.context] + [m.context for m in entries if m.context],
-            system_prompt="\n".join([prompt] + [m.prompt for m in entries if m.prompt]),
+            system_prompt=prompt,
         )
+        # 根据本次实际绑定的工具选择模块说明，不额外访问数据库或请求路由模型。
+        self.agent.context.module_prompts = [
+            ({t.action.name for t in m.tools}, m.prompt) for m in entries if m.prompt
+        ]
 
     def __enter__(self):
         return self

@@ -2,7 +2,7 @@ import json
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from agent_core.tools import read_lease
+from agent_core.tools import Result, read_lease
 from config import CRAG_MIN_SCORE, KB_TOP_K
 from shared.sync import IndexUnavailable
 
@@ -12,7 +12,7 @@ from .store import get_document_store
 def feedback(fast):
     def after(value, call, messages, previous):
         text, metrics = value
-        result = {"content": text, "metrics": metrics}
+        result = {"content": text}
         score = metrics["max_rerank_score"]
         low = (
             not metrics["hit_count"]
@@ -20,7 +20,7 @@ def feedback(fast):
             or (score is None and (metrics["max_rrf_score"] or 0) < 0.015)
         )
         if not low or metrics["short_circuited"]:
-            return result
+            return Result(True, result, diagnostics=metrics)
         try:
             prompt = {
                 "recent": [str(m.text)[:500] for m in previous[-4:]],
@@ -47,6 +47,6 @@ def feedback(fast):
             result["supplement_skipped"] = "索引正在同步，仅使用首次检索结果"
         except Exception:  # noqa: BLE001 — 辅助服务失败时保留首次检索并标明降级
             result["rewrite_failed"] = True
-        return result
+        return Result(True, result, diagnostics=metrics)
 
     return after

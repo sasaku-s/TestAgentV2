@@ -32,13 +32,8 @@ def build_knowledge_tools() -> list:
 
         blocks = []
         for i, h in enumerate(hits, start=1):
-            kw_info = f"关键词#{h['kw_rank']}" if h.get("kw_rank") else "关键词未进榜"
-            vec_info = f"向量#{h['vec_rank']}" if h.get("vec_rank") else "向量未进榜"
-            rerank_info = f"，Rerank={h['rerank_score']}" if "rerank_score" in h else ""
-            blocks.append(
-                f"[{i}] 出处：{h['title']} · {h['section']}（{kw_info}，{vec_info}{rerank_info}）\n"
-                f"{h['content']}"
-            )
+            # 排名只供内部纠错；模型只需出处和证据正文。
+            blocks.append(f"[{i}] 出处：{h['title']} · {h['section']}\n{h['content']}")
 
         rerank_scores = [float(h["rerank_score"]) for h in hits if "rerank_score" in h]
         rrf_scores = [float(h["rrf_score"]) for h in hits if "rrf_score" in h]

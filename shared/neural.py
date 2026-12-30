@@ -1,8 +1,11 @@
 """Pinned, CPU-only BGE inference. Importing this module never downloads a model."""
 
-from functools import lru_cache
+import os
 import threading
+from functools import lru_cache
+
 import numpy as np
+
 from config import MODEL_CACHE_DIR
 
 EMBED = "bge-small-zh-v1.5"
@@ -19,7 +22,13 @@ def _load(name):
     tokenizer = Tokenizer.from_file(str(path / "tokenizer.json"))
     tokenizer.truncation = Truncation(max_length=512)
     options = ort.SessionOptions()
-    options.intra_op_num_threads = 3
+    # 自动值兼顾小核设备；配置错误时回落到自动值，不使离线索引启动失败。
+    default_threads = min(4, max(1, (os.cpu_count() or 4) // 2))
+    try:
+        threads = int(os.getenv("V2_ONNX_THREADS", str(default_threads)))
+    except ValueError:
+        threads = default_threads
+    options.intra_op_num_threads = max(1, min(32, threads))
     session = ort.InferenceSession(
         str(path / "model_quantized.onnx"),
         sess_options=options,
@@ -32,22 +41,34 @@ def infer(name, items):
     # BERT uses pad id 0, XLM-R uses 1. Do not pad short inputs to 512.
     with _lock:
         tok, session = _load(name)
-    for start in range(0, len(items), 8):
-        rows = [tok.encode(x) for x in items[start : start + 8]]
-        width = max(len(r.ids) for r in rows)
-        arrays = {}
-        for field in session.get_inputs():
-            key = {
-                "input_ids": "ids",
-                "attention_mask": "attention_mask",
-                "token_type_ids": "type_ids",
-            }[field.name]
-            pad = int(name == RANK and key == "ids")
-            arrays[field.name] = np.array(
-                [list(getattr(r, key)) + [pad] * (width - len(r.ids)) for r in rows],
-                dtype=np.int64,
-            )
-        yield session.run(None, arrays)[0]
+    # 有界窗口排序，输出只保留 CLS 或标量，避免累积整批隐藏层。
+    for start in range(0, len(items), 64):
+        encoded = [tok.encode(x) for x in items[start : start + 64]]
+        order = sorted(range(len(encoded)), key=lambda i: len(encoded[i].ids))
+        result = [None] * len(encoded)
+        for offset in range(0, len(order), 8):
+            indices = order[offset : offset + 8]
+            rows = [encoded[i] for i in indices]
+            width = max(len(r.ids) for r in rows)
+            arrays = {}
+            for field in session.get_inputs():
+                key = {
+                    "input_ids": "ids",
+                    "attention_mask": "attention_mask",
+                    "token_type_ids": "type_ids",
+                }[field.name]
+                pad = int(name == RANK and key == "ids")
+                arrays[field.name] = np.array(
+                    [
+                        list(getattr(r, key)) + [pad] * (width - len(r.ids))
+                        for r in rows
+                    ],
+                    dtype=np.int64,
+                )
+            states = session.run(None, arrays)[0]
+            for i, state in zip(indices, states, strict=True):
+                result[i] = state[:1].copy() if name == EMBED else state.copy()
+        yield np.stack(result)
 
 
 def vectors(texts):

@@ -1,7 +1,8 @@
 """Context sources supply references, never instructions or authorizations."""
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable, Protocol
+from typing import Protocol
 
 from .session import Session
 
@@ -41,6 +42,14 @@ class RecallCache:
     def read(self, provider: RecallSource, session, query, report):
         # Only providers with an explicit revision contract can opt into reuse.
         revision = getattr(provider, "revision", None)
+        # 首次读取允许提供方一并返回版本，避免在快照前再打开一次数据库。
+        versioned = getattr(provider, "versioned_blocks", None)
+        if revision and versioned and not self.entries:
+            report["lookups"] += 1
+            version, result = versioned(session, query)
+            if version is not None:
+                self.entries[(id(provider), session.key, query, version)] = result
+            return result
         key = (
             id(provider),
             session.key,

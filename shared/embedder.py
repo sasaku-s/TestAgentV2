@@ -6,11 +6,13 @@
 """
 
 import math
-from contextvars import copy_context
-from shared import index_progress as progress
 import threading
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from collections import OrderedDict
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from contextvars import copy_context
 from functools import lru_cache
+from hashlib import sha256
+from time import monotonic
 
 from config import (
     EMBED_API_BASE,
@@ -25,6 +27,7 @@ from config import (
     MODEL_CACHE_DIR,
     QUERY_INSTRUCTION,
 )
+from shared import index_progress as progress
 from shared.http_client import get_http_client, post_json
 
 
@@ -212,7 +215,7 @@ def embed_docs(texts: list[str]) -> list[list[float]]:
     raise ValueError(f"不支持的 EMBED_PROVIDER：{EMBED_PROVIDER}（可选：local / api）")
 
 
-def embed_query(question: str) -> list[float]:
+def _compute_query(question: str) -> list[float]:
     """给用户提问算向量；使用 BGE 系列模型时自动拼接官方检索指令。"""
     text = (
         f"{QUERY_INSTRUCTION}{question}"
@@ -235,3 +238,50 @@ def embed_query(question: str) -> list[float]:
     if EMBED_PROVIDER == "api":
         return _embed_via_api([text])[0]
     raise ValueError(f"不支持的 EMBED_PROVIDER：{EMBED_PROVIDER}（可选：local / api）")
+
+
+# 仅缓存摘要键和不可变向量，隔离工作区用户。未提供可信作用域的调用不缓存。
+_queries = OrderedDict()
+_pending = {}
+_query_lock = threading.Lock()
+
+
+def embed_query(question: str, *, scope=None) -> list[float]:
+    """相同查询只允许一个计算者；异常唤醒等待者但不进入缓存。"""
+    if not scope:
+        return _compute_query(question)
+    key = (
+        scope,
+        EMBED_PROVIDER,
+        EMBED_MODEL,
+        EMBED_API_BASE or LLM_BASE_URL,
+        QUERY_INSTRUCTION,
+        sha256(question.encode()).digest(),
+    )
+    with _query_lock:
+        hit = _queries.get(key)
+        if hit and hit[0] > monotonic():
+            _queries.move_to_end(key)
+            return list(hit[1])
+        future = _pending.get(key)
+        leader = future is None
+        if leader:
+            future = _pending[key] = Future()
+    if not leader:
+        return list(future.result(timeout=120))
+    try:
+        vector = tuple(_compute_query(question))
+        with _query_lock:
+            if 0 < len(vector) <= 8192:
+                _queries[key] = (monotonic() + 300, vector)
+                _queries.move_to_end(key)
+                if len(_queries) > 128:
+                    _queries.popitem(last=False)
+        future.set_result(vector)
+        return list(vector)
+    except BaseException as exc:
+        future.set_exception(exc)
+        raise
+    finally:
+        with _query_lock:
+            _pending.pop(key, None)

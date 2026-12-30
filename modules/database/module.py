@@ -25,6 +25,7 @@ def register(fast, options):
         ],
         extensions=("csv", "xlsx"),
         sidebar=sidebar,
+        shutdown=lambda: get_table_store().close(),
         reindex=lambda source: get_table_store().sync(force=source),
         sync=lambda: get_table_store().sync(),
         services={

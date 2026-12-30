@@ -15,6 +15,7 @@ import os
 import re
 import tempfile
 import threading
+import zlib
 from pathlib import Path
 
 import chromadb
@@ -61,7 +62,7 @@ jieba.setLogLevel(logging.WARNING)
 COLLECTION_NAME = "kb_" + hashlib.sha256(EMBED_MODEL.encode()).hexdigest()[:16]
 SYNC_MANIFEST_FILENAME = "_sync_manifest.json"
 BM25_CACHE_FILENAME = "_bm25_cache.json.gz"
-BM25_CACHE_SCHEMA_VERSION = 1
+BM25_CACHE_SCHEMA_VERSION = 2
 BM25_TOKENIZER_ID = "jieba-lcut_for_search-v1"
 
 
@@ -370,21 +371,43 @@ def _matches_exclude(rel_path: str, file_path: Path, patterns: list[str]) -> boo
     return False
 
 
-def _corpus_fingerprint(ids: list[str], docs: list[str], metas: list[dict]) -> str:
-    """对 BM25 语料的 id / 正文 / 元数据做稳定指纹，用于校验磁盘缓存是否仍有效。"""
-    digest = hashlib.md5()
-    for cid, doc, meta in zip(ids, docs, metas, strict=True):
-        meta_json = json.dumps(
-            meta, ensure_ascii=False, sort_keys=True, separators=(",", ":")
-        )
-        for part in (cid, doc, meta_json):
-            raw = part.encode("utf-8")
-            digest.update(len(raw).to_bytes(8, "little"))
-            digest.update(raw)
-    return digest.hexdigest()
+def _digest(text):
+    return hashlib.sha256(text.encode()).hexdigest()
 
 
-def _source_inventory(existing: dict) -> dict:
+def _vector_profile():
+    """不保存网关地址和凭据，模型、提供方或端点变更时拒绝复用。"""
+    from config import EMBED_API_BASE, EMBED_PROVIDER, LLM_BASE_URL
+
+    from config import MODEL_CACHE_DIR
+
+    endpoint = (EMBED_API_BASE or LLM_BASE_URL) if EMBED_PROVIDER == "api" else str(MODEL_CACHE_DIR)
+    return _digest(json.dumps([EMBED_PROVIDER, EMBED_MODEL, endpoint]))
+
+
+def _vectors(col, old, docs, metas):
+    """只取当前文件的候选向量，按完整输入内容匹配，允许插入章节后序号变化。"""
+    known = old["vectors"] if old else {}
+    keys = [m["content_hash"] for m in metas]
+    ids = {known[k] for k in keys if k in known}
+    vectors = {}
+    if ids:
+        rows = col.get(ids=sorted(ids), include=["documents", "embeddings"])
+        for text, vector in zip(rows["documents"], rows["embeddings"], strict=True):
+            vectors[_digest(text)] = vector.tolist()
+    pending = {
+        key: doc for key, doc in zip(keys, docs, strict=True) if key not in vectors
+    }
+    if pending:
+        fresh = progress.vectors(embed_docs, list(pending.values()))
+        vectors.update(zip(pending, fresh, strict=True))
+    result = [vectors[k] for k in keys]
+    if len({len(v) for v in result}) != 1:
+        raise ValueError("向量维度不一致，请核对模型配置")
+    return result
+
+
+def _source_inventory(existing: dict, profile_key) -> dict:
     """一次遍历已有元数据。Chroma 的 ID 唯一，范围、序号和数量共同证明连续性。"""
     sources = {}
     for cid, meta in zip(existing["ids"], existing["metadatas"], strict=True):
@@ -402,9 +425,18 @@ def _source_inventory(existing: dict) -> dict:
                 "ids": [],
                 "complete": True,
                 "missing": None,
+                "vectors": {},
             },
         )
         entry["ids"].append(cid)
+        if not src.startswith("table://"):
+            # 旧版没有模型指纹：不触发整库付费重算，文件首次变化时再建立可验证的新映射。
+            if meta.get("embedding_profile") == profile_key and meta.get(
+                "content_hash"
+            ):
+                entry["vectors"][meta["content_hash"]] = cid
+            elif "embedding_profile" in meta:
+                entry["complete"] = False
         # 旧版缺少总数，或上次写入中断留下不同代的块时，不能只信第一块。
         if not (
             type(count) is int
@@ -540,7 +572,11 @@ class ChromaDocumentStore:
             manifest = load_manifest(manifest_path)
 
             existing = col.get(include=["metadatas"])
-            old_by_source = _source_inventory(existing)
+            profile_key = _vector_profile()
+            old_by_source = _source_inventory(existing, profile_key)
+            # 写期间仍清空对外缓存，仅用本地引用复用上代分词；失败后重新读取持久层。
+            previous = self._bm25_cache
+            changes = {}
             job = progress.current.get()
 
             current_sources: set[str] = set()
@@ -549,6 +585,7 @@ class ChromaDocumentStore:
             self.failures = {}
             failed_files = 0
             kb_mutated = False
+            document_chunks = 0
 
             for rel_path, doc_file in progress.files(self.sources()):
                 suffix = doc_file.suffix.lower()
@@ -559,6 +596,8 @@ class ChromaDocumentStore:
                     # 局部重试不能把未修复的损坏索引重新开放给查询。
                     if old and not old["complete"]:
                         raise progress.ReconcileRequired()
+                    if old:
+                        document_chunks += old["count"]
                     if job and old and old["missing"]:
                         job.page_warning(rel_path, *old["missing"])
                     continue
@@ -583,6 +622,7 @@ class ChromaDocumentStore:
                     and old["hash"] == file_hash
                     and old["profile"] == CHUNK_PROFILE
                 ):
+                    document_chunks += old["count"]
                     if job and old["missing"]:
                         job.page_warning(rel_path, *old["missing"])
                     commit_file_hash(manifest, rel_path, candidate_entry)
@@ -608,6 +648,8 @@ class ChromaDocumentStore:
                                 "doc_type": suffix,
                                 "chunk_profile": CHUNK_PROFILE,
                                 "chunk_count": len(pieces),
+                                "embedding_profile": profile_key,
+                                "content_hash": _digest(docs[i]),
                             }
                             for i, p in enumerate(pieces)
                         ]
@@ -618,7 +660,7 @@ class ChromaDocumentStore:
                             missing_sample=",".join(map(str, pages)),
                         )
                         # 最易失败的网络调用最先执行；失败即跳过，旧块原封不动
-                        embeddings = progress.vectors(embed_docs, docs)
+                        embeddings = _vectors(col, old, docs, metas)
                         progress.writing()
                         self._bm25_cache = None
                         col.upsert(
@@ -627,6 +669,8 @@ class ChromaDocumentStore:
                             embeddings=embeddings,
                             metadatas=metas,
                         )
+                        if previous is not None:
+                            changes[rel_path] = list(zip(ids, docs, metas, strict=True))
                         current_ids = set(ids)
                         stale_ids = [
                             cid
@@ -636,12 +680,14 @@ class ChromaDocumentStore:
                         if stale_ids:
                             col.delete(ids=stale_ids)
                         commit_file_hash(manifest, rel_path, candidate_entry)
+                        document_chunks += len(pieces)
                         if job and missing:
                             job.page_warning(rel_path, *missing)
                         updated_files += 1
                         kb_mutated = True
                     else:
                         # 文档合法解析但无有效切块：先清旧块，再提交指纹
+                        changes[rel_path] = []
                         old_ids = old_by_source.get(rel_path, {}).get("ids", [])
                         if old_ids:
                             progress.writing()
@@ -678,6 +724,7 @@ class ChromaDocumentStore:
                             embeddings = progress.vectors(embed_docs, [card["text"]])
                             progress.writing()
                             self._bm25_cache = None
+                            previous = None  # 表名片更新需一并重新获取权威元数据
                             new_ids = [f"{src}#c0"]
                             col.upsert(
                                 ids=new_ids,
@@ -718,6 +765,7 @@ class ChromaDocumentStore:
                 }
             progress.check_removals(deleted_sources)
             for src in deleted_sources:
+                changes[src] = []
                 progress.writing()
                 self._bm25_cache = None
                 col.delete(ids=old_by_source[src]["ids"])
@@ -733,7 +781,9 @@ class ChromaDocumentStore:
                 progress.tick("bm25")
                 try:
                     with self._bm25_lock:
-                        self._bm25_cache = self._build_bm25_index()
+                        self._bm25_cache = self._build_bm25_index(
+                            previous if not failed_files else None, changes
+                        )
                 except Exception as exc:  # noqa: BLE001 — 缓存故障不撤销已提交的数据
                     # 预热失败时下次读取重建，诊断仅记录分类，禁止输出原文。
                     record("index", "knowledge", exc=exc)
@@ -745,6 +795,7 @@ class ChromaDocumentStore:
                 "deleted_files": len(deleted_sources),
                 "failed_files": failed_files,
                 "total_chunks": col.count(),
+                "document_chunks": document_chunks,
                 "tables_updated": tables_updated,
                 "total_tables": total_tables,
             }
@@ -752,68 +803,32 @@ class ChromaDocumentStore:
     def _bm25_cache_path(self) -> Path:
         return self.chroma_dir / BM25_CACHE_FILENAME
 
-    def _load_bm25_tokenized(
-        self,
-        fingerprint: str,
-        ids: list[str],
-        docs: list[str],
-        metas: list[dict],
-    ) -> list[list[str]] | None:
-        """读取磁盘 BM25 缓存；schema / 分词器 / 语料指纹 / 内容任一不符都视为失效。"""
-        path = self._bm25_cache_path()
+    def _load_bm25_tokenized(self):
+        """缓存仅含分词和内容指纹。旧版本、损坏或截断均从主库恢复。"""
         try:
-            with gzip.open(path, "rt", encoding="utf-8") as fh:
+            with gzip.open(self._bm25_cache_path(), "rt", encoding="utf8") as fh:
                 raw = json.load(fh)
+            if (
+                isinstance(raw, dict)
+                and raw.get("schema_version") == BM25_CACHE_SCHEMA_VERSION
+                and raw.get("tokenizer_id") == BM25_TOKENIZER_ID
+                and isinstance(raw.get("tokens"), dict)
+            ):
+                return raw["tokens"]
         except FileNotFoundError:
-            return None
-        except (OSError, ValueError) as exc:
+            return {}
+        except (OSError, ValueError, EOFError, zlib.error) as exc:
             record("index", "knowledge", exc=exc)
-            return None
+        return {}
 
-        if not isinstance(raw, dict):
-            return None
-        if raw.get("schema_version") != BM25_CACHE_SCHEMA_VERSION:
-            return None
-        if raw.get("tokenizer_id") != BM25_TOKENIZER_ID:
-            return None
-        if raw.get("corpus_fingerprint") != fingerprint:
-            return None
-        if (
-            raw.get("ids") != ids
-            or raw.get("docs") != docs
-            or raw.get("metas") != metas
-        ):
-            return None
-
-        tokenized = raw.get("tokenized_corpus")
-        if not isinstance(tokenized, list) or len(tokenized) != len(ids):
-            return None
-        if not all(
-            isinstance(tokens, list) and all(isinstance(t, str) for t in tokens)
-            for tokens in tokenized
-        ):
-            return None
-        return tokenized
-
-    def _save_bm25_cache(
-        self,
-        fingerprint: str,
-        ids: list[str],
-        docs: list[str],
-        metas: list[dict],
-        tokenized: list[list[str]],
-    ) -> None:
-        """以纯 JSON gzip 原子写回 BM25 分词缓存，禁用 pickle 以避免反序列化风险。"""
+    def _save_bm25_cache(self, tokens):
+        """仅保存当前语料，用原子替换防止进程中断留下半份缓存。"""
         path = self._bm25_cache_path()
-        tmp_path: Path | None = None
+        tmp_path = None
         payload = {
             "schema_version": BM25_CACHE_SCHEMA_VERSION,
             "tokenizer_id": BM25_TOKENIZER_ID,
-            "corpus_fingerprint": fingerprint,
-            "ids": ids,
-            "docs": docs,
-            "metas": metas,
-            "tokenized_corpus": tokenized,
+            "tokens": tokens,
         }
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -835,19 +850,44 @@ class ChromaDocumentStore:
                 except OSError:
                     pass
 
-    def _build_bm25_index(self) -> dict:
-        """构建全新 BM25 索引字典（从 Chroma 全量拉取 + 分词 + 落盘缓存），返回不可变快照。"""
-        col = self._get_collection()
-        data = col.get(include=["documents", "metadatas"])
-        ids = list(data["ids"])
-        docs = [doc or "" for doc in data["documents"]]
-        metas = [meta or {} for meta in data["metadatas"]]
-
-        fingerprint = _corpus_fingerprint(ids, docs, metas)
-        tokenized_corpus = self._load_bm25_tokenized(fingerprint, ids, docs, metas)
-        if tokenized_corpus is None:
-            tokenized_corpus = [_tokenize(doc) for doc in docs]
-            self._save_bm25_cache(fingerprint, ids, docs, metas, tokenized_corpus)
+    def _build_bm25_index(self, previous=None, changes=None) -> dict:
+        """热路径按来源替换快照，稳定顺序与 Chroma 保留的旧 ID 对齐。全局 IDF 仍需重算。"""
+        if previous is None:
+            data = self._get_collection().get(include=["documents", "metadatas"])
+            ids, docs, metas = data["ids"], data["documents"], data["metadatas"]
+            cached = self._load_bm25_tokenized()
+        else:
+            rows = {
+                cid: (doc, meta)
+                for cid, doc, meta in zip(
+                    previous["ids"], previous["docs"], previous["metas"], strict=True
+                )
+            }
+            for replacement in changes.values():
+                for cid, doc, meta in replacement:
+                    rows[cid] = (doc, meta)
+            ids = [
+                cid
+                for cid, (_, m) in rows.items()
+                if m["source"] not in changes
+                or m["chunk_index"] < len(changes[m["source"]])
+            ]
+            docs = [rows[cid][0] for cid in ids]
+            metas = [rows[cid][1] for cid in ids]
+            cached = previous["tokens"]
+        tokens = {}
+        tokenized_corpus = []
+        for doc in docs:
+            key = _digest(doc)
+            words = tokens.get(key, cached.get(key))
+            if not isinstance(words, list) or not all(
+                isinstance(w, str) for w in words
+            ):
+                words = _tokenize(doc)
+            tokens[key] = words
+            tokenized_corpus.append(words)
+        if tokens != cached:
+            self._save_bm25_cache(tokens)
 
         bm25 = BM25Okapi(tokenized_corpus) if tokenized_corpus else None
 
@@ -863,7 +903,7 @@ class ChromaDocumentStore:
             "metas": metas,
             "by_pos": by_pos,
             "idx_by_id": idx_by_id,
-            "corpus_fingerprint": fingerprint,
+            "tokens": tokens,
             "tokenized_corpus": tokenized_corpus,
         }
 
@@ -920,15 +960,27 @@ class ChromaDocumentStore:
         ]
 
     def _search_vector(
-        self, query: str, top_k: int, max_distance: float = KB_MAX_DISTANCE, source=None
+        self,
+        query: str,
+        top_k: int,
+        max_distance: float = KB_MAX_DISTANCE,
+        source=None,
+        total=None,
     ) -> list[dict]:
         col = self._get_collection()
-        total = col.count()
+        total = col.count() if total is None else total
         if total == 0:
             return []
 
+        from agent_core.tools import current_session
+        from shared.identity import owner
+
+        try:
+            scope = owner(current_session())
+        except LookupError:
+            scope = None  # 管理页独立查询不共享会话缓存
         res = col.query(
-            query_embeddings=[embed_query(query)],
+            query_embeddings=[embed_query(query, scope=scope)],
             n_results=min(top_k, total),
             where={"source": source} if source else None,
         )
@@ -1000,12 +1052,26 @@ class ChromaDocumentStore:
                 src = item["source"]
                 center = idx_by_id[item["id"]]
                 parts = []
+                previous_pos = previous_head = None
                 for pos in range(center - window, center + window + 1):
                     key = (src, pos)
                     if pos != center and key in claimed:
                         continue
                     text = by_pos.get(key)
                     if text:
+                        # 仅合并相邻且同标题的连续片段，不跨命中空隙去重。
+                        if parts and previous_pos == pos - 1:
+                            head, _, body = text.partition("\n")
+                            if head == previous_head and body:
+                                for size in range(
+                                    min(CHUNK_OVERLAP, len(body), len(parts[-1])), 7, -1
+                                ):
+                                    if parts[-1].endswith(body[:size]):
+                                        body = body[size:]
+                                        break
+                                text = body
+                        previous_head = by_pos[key].partition("\n")[0]
+                        previous_pos = pos
                         parts.append(text)
                         claimed.add(key)
                 if parts:
@@ -1027,7 +1093,9 @@ class ChromaDocumentStore:
         kw_hits = self._search_keyword(
             query, top_k=HYBRID_RECALL_K, index=bm25_index, source=source
         )
-        vec_hits = self._search_vector(query, top_k=HYBRID_RECALL_K, source=source)
+        vec_hits = self._search_vector(
+            query, top_k=HYBRID_RECALL_K, source=source, total=len(bm25_index["ids"])
+        )
 
         fused: dict[str, dict] = {}
         for rank, item in enumerate(kw_hits, start=1):
@@ -1102,9 +1170,7 @@ class ChromaDocumentStore:
             )
 
         if high_confidence:
-            logger.info(
-                "hybrid_search high_confidence shortcut (skip rerank)"
-            )
+            logger.info("hybrid_search high_confidence shortcut (skip rerank)")
         diverse_hits = self._diversify_by_source(
             candidates, top_k=top_k, max_per_source=2
         )

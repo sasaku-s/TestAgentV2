@@ -64,8 +64,12 @@ def execute_batch(state, registry, limits, emit):
         meta["signature"] = key
         if spec and spec.cacheable and outcome.ok:
             meta["cache_key"] = registry.cache_key(call)
+        payload = vars(outcome).copy()
+        diagnostics = payload.pop("diagnostics", None)
+        if diagnostics:
+            meta["diagnostics"] = diagnostics
         results[index] = ToolMessage(
-            content=json.dumps(vars(outcome), ensure_ascii=False),
+            content=json.dumps(payload, ensure_ascii=False),
             name=call["name"],
             tool_call_id=call["id"],
             artifact={**meta, "kind": kind},

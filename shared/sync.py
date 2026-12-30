@@ -24,6 +24,7 @@ class Sync:
         self.fallback = set()
         self.readers = 0
         self.previous = {}
+        self.empty = set()
         self.closed = False
 
     def bind(self, name, tool):
@@ -32,7 +33,9 @@ class Sync:
         # visible 决定当轮给模型的工具，lease 防止模型返回前恰好开始同步。
         return replace(
             tool,
-            visible=lambda s: name not in self.blocked and tool.visible(s),
+            visible=lambda s: (
+                name not in self.blocked and name not in self.empty and tool.visible(s)
+            ),
             lease=lambda: self.read({name}),
         )
 
@@ -80,7 +83,7 @@ class Sync:
         report = self.report()
         report.pop("stats", None)
         report.pop("page_warnings", None)
-        report["app_version"] = "2.2.4"
+        report["app_version"] = "2.3.0"
         report["failures"] = [
             {k: v for k, v in row.items() if k != "source"}
             for row in report.get("failures", [])
@@ -144,6 +147,9 @@ class Sync:
         return task.result()
 
     def _execute(self, job, force):
+        from agent_core.rate_limit import background
+
+        priority = background.set(True)
         token = progress.current.set(job)
         record("index", "workspace", "starting")
         results = {}
@@ -206,6 +212,21 @@ class Sync:
                     job.tick("finish", True)
                     with self.lock:
                         if not stats["failed_files"]:
+                            # 只相信成功同步给出的确定空值。未知、初次启动和外部数据源保持可见。
+                            from config import EXTERNAL_DATABASES
+
+                            empty = (
+                                name == "knowledge"
+                                and stats.get("document_chunks") == 0
+                            ) or (
+                                name == "database"
+                                and not EXTERNAL_DATABASES
+                                and stats.get("total_tables") == 0
+                            )
+                            if empty:
+                                self.empty.add(name)
+                            else:
+                                self.empty.discard(name)
                             self.verified.add(name)
                             self.blocked.discard(name)
                         elif (
@@ -248,6 +269,7 @@ class Sync:
             results["workspace"] = {"failed_files": 1, "error": "扫描失败 " + ref}
         finally:
             progress.current.reset(token)
+            background.reset(priority)
             record(
                 "index",
                 "workspace",

@@ -249,6 +249,29 @@ class DuckDBTableStore:
 
         self.db_path = db_path or index_path(DUCKDB_PATH, "tables.duckdb")
         self._lock = threading.Lock()
+        self._reader = None
+
+    def _close_reader(self):
+        """必须持有实例锁，写入前释放不同配置的只读连接。"""
+        if self._reader is not None:
+            self._reader.close()
+            self._reader = None
+
+    def close(self):
+        with self._lock:
+            self._close_reader()
+
+    def _cursor(self):
+        """同一工作区复用只读引擎；每次创建独立游标，保留串行互斥和外部访问限制。"""
+        if self._reader is None:
+            conn = duckdb.connect(str(self.db_path), read_only=True)
+            try:
+                conn.execute("SET enable_external_access = false")
+            except BaseException:
+                conn.close()
+                raise
+            self._reader = conn
+        return self._reader.cursor()
 
     def _ensure_catalog(self, conn: duckdb.DuckDBPyConnection) -> None:
         conn.execute(
@@ -349,6 +372,7 @@ class DuckDBTableStore:
     def sync(self, force=None) -> dict:
         """增量同步文档目录与上传目录中的所有 .xlsx / .csv 文件到 DuckDB。"""
         with self._lock:
+            self._close_reader()
             self.db_path.parent.mkdir(parents=True, exist_ok=True)
             manifest_path = self.db_path.parent / TABULAR_MANIFEST_FILENAME
             manifest = load_manifest(manifest_path)
@@ -524,7 +548,7 @@ class DuckDBTableStore:
     def list_tables(self) -> list[dict]:
         with self._lock:
             self._ensure_db_initialized()
-            with duckdb.connect(str(self.db_path), read_only=True) as conn:
+            with self._cursor() as conn:
                 rows = conn.execute(
                     """
                     SELECT table_name, source_file, sheet_name, row_count, columns_json, title_note
@@ -547,7 +571,7 @@ class DuckDBTableStore:
     def describe_table(self, table_name: str) -> dict | None:
         with self._lock:
             self._ensure_db_initialized()
-            with duckdb.connect(str(self.db_path), read_only=True) as conn:
+            with self._cursor() as conn:
                 row = conn.execute(
                     """
                     SELECT table_name, source_file, sheet_name, row_count, columns_json, sample_json, title_note
@@ -572,7 +596,7 @@ class DuckDBTableStore:
         """为每张表生成紧凑的结构名片文本，写入向量库辅助语义发现。"""
         with self._lock:
             self._ensure_db_initialized()
-            with duckdb.connect(str(self.db_path), read_only=True) as conn:
+            with self._cursor() as conn:
                 rows = conn.execute(
                     """
                     SELECT table_name, source_file, sheet_name, file_hash, row_count,
@@ -623,9 +647,7 @@ class DuckDBTableStore:
         cleaned_sql = validate_readonly_sql(sql, dialect="duckdb")
         with self._lock:
             self._ensure_db_initialized()
-            with duckdb.connect(str(self.db_path), read_only=True) as conn:
-                # 引擎级兜底：在此只读连接上断开外部访问（文件/扩展/挂载），连接级设置不影响 sync()
-                conn.execute("SET enable_external_access = false")
+            with self._cursor() as conn:
                 cursor = conn.execute(cleaned_sql)
                 columns = [desc[0] for desc in (cursor.description or [])]
                 fetched = cursor.fetchmany(max_rows + 1)

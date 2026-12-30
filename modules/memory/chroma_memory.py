@@ -306,9 +306,8 @@ class ChromaMemoryStore:
             decision = _parse_judge_json(str(getattr(resp, "content", "")))
             action = str(decision.get("action", "ADD")).upper()
             target_id = decision.get("target_id")
-            logger.info(
-                "memory_judge user=%s action=%s target=%s", user_id, action, target_id
-            )
+            # 不记录用户标识、目标记忆或模型返回的任意字符串。
+            logger.info("memory_judge completed")
 
             if action == "NONE":
                 return f"长期记忆中已存在相同含义的记录，无需重复添加：{content}"

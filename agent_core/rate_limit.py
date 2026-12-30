@@ -4,7 +4,10 @@ import os
 import threading
 import time
 from collections import deque
+from contextvars import ContextVar
 from urllib.parse import urlsplit
+
+background = ContextVar("background_request", default=False)
 
 
 class Gate:
@@ -26,7 +29,9 @@ class Gate:
                 self.history.popleft()
             if self.until > now:
                 return self.until - now
-            if self.active >= self.concurrent:
+            # 同一网关多槽时确保索引与摘要不会占满前台容量；单槽继续共享。
+            limit = self.concurrent - int(background.get() and self.concurrent > 1)
+            if self.active >= limit:
                 return 0.25
             if self.tpm and tokens > self.tpm:
                 raise ValueError("single request exceeds local token budget")

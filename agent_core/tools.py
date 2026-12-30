@@ -56,6 +56,8 @@ class Result:
     ok: bool
     data: object = None
     error: str = ""
+    # 可选内部指标仅随工具消息归档，避免给模型重复发送排序分数。
+    diagnostics: dict | None = None
 
 
 class Registry:
@@ -139,4 +141,4 @@ class Registry:
         return result
 
 
-__all__ = ["Registry", "Result", "Tool", "current_session", "tool"]
+__all__ = ["Registry", "Result", "Tool", "current_session", "read_lease", "tool"]

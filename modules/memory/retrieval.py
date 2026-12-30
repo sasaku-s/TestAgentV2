@@ -29,7 +29,7 @@ def _search(rows, old, repo, store, text, cache):
     searchable = [r for r in rows if not fixed_context(r)]
     if not old and not searchable:
         return {}
-    q = embed_query(text)
+    q = embed_query(text, scope=repo.local)
     if old:
         rows.extend(
             dict(r, scope="workspace")
@@ -46,17 +46,20 @@ def _search(rows, old, repo, store, text, cache):
     return updates
 
 
-def selected(session, text, *, track=False):
+def _select(session, text, *, track=False):
     repo = Repository(session)
     store = get_memory_store()
     # 并发改动时最多重新获取一次快照。持续变化则跳过旧结果。
     for _ in range(2):
         with lock:
             if not enabled(session):
-                return []
+                return None, []
             version, rows, counts, pending, cache = repo.snapshot()
             repo.recover(store, pending)
             old = [r for r in store.entries(repo.local) if r.get("active", True)]
+            # 无候选也无待恢复项时，快照已包含版本，无外部计算或计数需要回写。
+            if not rows and not old and not pending:
+                return version, []
         try:
             updates = _search(rows, old, repo, store, text, cache)
         except Exception as exc:
@@ -71,12 +74,19 @@ def selected(session, text, *, track=False):
         ids = [r["id"] for r in results] if track else []
         with lock:
             if repo.finish_recall(version, ids, updates):
-                return results
-    return []
+                return version, results
+    return None, []
+
+
+def selected(session, text, *, track=False):
+    return _select(session, text, track=track)[1]
 
 
 def blocks(session, text):
-    results = selected(session, text, track=True)
+    return _blocks(selected(session, text, track=True))
+
+
+def _blocks(results):
     groups = {}
     for r in results:
         name = LABELS.get(r["kind"], "长期记忆")
@@ -110,6 +120,11 @@ class Recall:
 
     def __call__(self, s, text):
         return "\n".join(b.content for b in blocks(s, text))
+
+    def versioned_blocks(self, s, text):
+        """首次调用复用真实快照版本；跨工具步骤仍检查并发修改。"""
+        version, results = _select(s, text, track=True)
+        return version, _blocks(results)
 
     def revision(self, s):
         return Repository(s).revision()
