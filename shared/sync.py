@@ -4,6 +4,8 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Lock
 import time
 
+from shared.diagnostics import record
+
 
 class Sync:
     def __init__(self, modules):
@@ -37,6 +39,7 @@ class Sync:
                         "error": "挂载目录不可用，旧索引已保留",
                     }
                 }
+                record("index", "workspace", "missing")
                 self.state = {"status": "partial", "stats": error}
                 return error
             if any(
@@ -48,6 +51,7 @@ class Sync:
                         "error": "资料目录不可用，已保留旧索引",
                     }
                 }
+                record("index", "workspace", "missing")
                 self.state = {"status": "partial", "stats": error}
                 return error
             self.state = {"status": "running"}
@@ -68,7 +72,10 @@ class Sync:
                         if force and module.reindex
                         else module.sync()
                     )
+                    if results[name].get("failed_files"):
+                        record("index", name, "failed")
                 except Exception as exc:
+                    record("index", name, exc=exc)
                     # Avoid persisting connection strings, file contents or API errors.
                     results[name] = {"failed_files": 1, "error": type(exc).__name__}
             failed = any(x.get("failed_files") for x in results.values())

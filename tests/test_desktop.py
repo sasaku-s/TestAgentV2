@@ -29,6 +29,67 @@ class BrowserAPI(unittest.TestCase):
         with build_opener(ProxyHandler({})).open(req, timeout=5) as response:
             return response.read()
 
+    def test_diagnostics(self):
+        from io import BytesIO
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from zipfile import ZipFile
+        from shared import diagnostics as diag
+
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            journal = diag.Journal(folder, "desktop")
+            with patch.object(diag, "_active", journal):
+                secret = "private-key-and-prompt"
+                with self.assertRaises(HTTPError) as error:
+                    self.post("manage/exports", user=secret, content=secret)
+                ref = json.load(error.exception)["error"].split()[-1]
+                self.assertRegex(ref, "^[0-9a-f]{12}$")
+                diag.record("request", secret, exc=ValueError(secret))
+                diag.record("tool_failed", secret, secret)
+                (folder / "unrelated.log").write_text(secret)
+                with (folder / "desktop.log").open("a") as f:
+                    f.write(secret + "\n")
+                with self.assertRaises(HTTPError) as denied:
+                    self.post("diagnostics", origin="https://invalid.example")
+                self.assertEqual(denied.exception.code, 403)
+                with ZipFile(BytesIO(self.post("diagnostics"))) as z:
+                    self.assertEqual(
+                        set(z.namelist()), {"desktop.log", "environment.txt"}
+                    )
+                    text = z.read("desktop.log").decode()
+                    self.assertIn(ref, text)
+                    self.assertIn("ValueError", text)
+                    self.assertNotIn(secret, text)
+                with patch.object(journal, "append", side_effect=PermissionError):
+                    self.assertEqual(diag.record("ready"), "")
+                    with self.assertRaises(HTTPError) as rejected:
+                        self.post("manage/exports")
+                    self.assertEqual(rejected.exception.code, 400)
+
+    def test_rotation(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from shared import diagnostics as diag
+
+        with TemporaryDirectory() as tmp:
+            journal = diag.Journal(Path(tmp), "worker")
+            with (
+                patch.object(diag, "_active", journal),
+                patch.object(diag, "LIMIT", 150),
+            ):
+                for _ in range(12):
+                    self.assertTrue(diag.record("ready"))
+                self.assertEqual(
+                    {p.name for p in Path(tmp).iterdir()},
+                    {"worker.log", "worker.log.1"},
+                )
+                self.assertTrue(
+                    all(p.stat().st_size <= 150 for p in Path(tmp).iterdir())
+                )
+
     def test_roundtrip(self):
         self.assertIn(b"turn_completed", self.post("chat", text="page test"))
         result = json.loads(self.post("state"))

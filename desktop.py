@@ -11,6 +11,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import quote
 
+from shared import diagnostics
+
+if __name__ == "__main__":
+    # Install before config and workspace imports so startup failures are recorded.
+    diagnostics.start("--worker" in sys.argv)
+
 from markdown_it import MarkdownIt
 
 from workspace import runtime
@@ -173,6 +179,13 @@ class Handler(BaseHTTPRequestHandler):
             }[path.suffix],
         )
 
+    def failure(self, text, exc):
+        area = self.path.split("/")[1]
+        ref = diagnostics.record("request", area, exc=exc)
+        if ref:
+            text += " · 错误编号 " + ref
+        return self.send({"error": text}, 400)
+
     def do_POST(self):
         if (
             "http://" + self.headers.get("Host", "") != self.server.origin
@@ -186,6 +199,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send({"error": "请求过大，请分批处理。"}, 413)
             raw = self.rfile.read(size)
             data = json.loads(raw)
+            # Served by the host even when the current workspace cannot start.
+            if self.path == "/diagnostics":
+                try:
+                    archive = diagnostics.bundle()
+                except OSError:
+                    return self.send(
+                        {"error": "暂无可导出的日志，请检查 logs 目录权限。"}, 400
+                    )
+                return self.send(
+                    archive,
+                    kind="application/zip",
+                    filename="TestAgentV2-diagnostics.zip",
+                )
             if getattr(self.server, "host", None):
                 try:
                     return self.server.host.handle(self, data, raw)
@@ -195,7 +221,7 @@ class Handler(BaseHTTPRequestHandler):
                         if type(exc) is ValueError or isinstance(exc, InvalidSettings)
                         else "操作失败，请核对配置、路径与目录权限。"
                     )
-                    return self.send({"error": text}, 400)
+                    return self.failure(text, exc)
             s = Session(data["user"], data["thread"])
             app = self.server.app
             if self.path == "/workspace-status" and app and runtime.profile:
@@ -315,21 +341,30 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 return self.send({}, 404)
         except InvalidSettings as exc:
-            return self.send({"error": str(exc)}, 400)
+            return self.failure(str(exc), exc)
         except FileExistsError:
             return self.send({"error": "已存在同名文件，请更名后上传。"}, 409)
         except Exception as exc:
-            return self.send(
-                {"error": "操作失败，请核对当前状态。" + type(exc).__name__}, 400
-            )
+            return self.failure("操作失败，请核对当前状态。" + type(exc).__name__, exc)
         self.headers_for(200, "application/x-ndjson")
         try:
             for event in events:
-                self.wfile.write(encode({"kind": event.kind, **event.data}) + b"\n")
-        except OSError:
-            pass
-        except Exception:
-            self.wfile.write(b'{"kind":"turn_failed"}\n')
+                payload = {"kind": event.kind, **event.data}
+                if event.kind in ("turn_failed", "tool_failed"):
+                    area = (
+                        "chat"
+                        if event.kind == "turn_failed"
+                        else event.data.get("name")
+                    )
+                    payload["diagnostic"] = diagnostics.record(
+                        event.kind, area, event.data.get("error")
+                    )
+                self.wfile.write(encode(payload) + b"\n")
+        except ConnectionError as exc:
+            diagnostics.record("disconnect", "chat", exc=exc)
+        except Exception as exc:
+            ref = diagnostics.record("stream", "chat", exc=exc)
+            self.wfile.write(encode({"kind": "turn_failed", "diagnostic": ref}) + b"\n")
         finally:
             events.close()
 
@@ -352,6 +387,7 @@ def main():
             if app and runtime.profile:
                 monitor_task = runtime.Monitor(app.index)
                 server.monitor = monitor_task
+            diagnostics.record("ready")
             print("READY " + server.origin, flush=True)
             if "--managed" in sys.argv:
 
@@ -377,3 +413,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+    diagnostics.record("stopped")

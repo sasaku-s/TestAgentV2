@@ -189,6 +189,16 @@ $("search").onclick = () => {
   q.oninput();
   q.focus();
 };
+async function downloadDiagnostics() {
+  if (!confirm("导出本次安装下所有工作区的近期运行记录？包含 UTC 时间、错误编号、错误分类、程序位置及环境版本。文件仅下载到本机，请检查后再分享。")) return;
+  const response = await req("diagnostics");
+  const url = URL.createObjectURL(await response.blob());
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "TestAgentV2-diagnostics.zip";
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
 function settings() {
   show("设置与偏好");
   el(panel, "p", "本机用户 · 切换仅用于区分本机记录");
@@ -213,6 +223,7 @@ function settings() {
     "已启用模块 · " +
       (state.modules || []).map((x) => names[x] || x).join("、"),
   );
+  btn(panel, "导出诊断日志", downloadDiagnostics, "row", "download");
   btn(panel, "切换浅色 / 深色", () => $("theme").click(), "row", "moon");
 }
 $("settings").onclick = $("profile").onclick = settings;
@@ -401,8 +412,9 @@ async function run(action, data) {
           output.textContent = "处理中…";
           answer = "";
         }
-        if (e.kind === "turn_failed") note(failures[e.error] || "回复中断，请检查模型配置或重试。");
-        if (e.kind === "tool_failed") note("工具执行未完成：" + e.name);
+        const ref = e.diagnostic ? " · 错误编号 " + e.diagnostic : "";
+        if (e.kind === "turn_failed") note((failures[e.error] || "回复中断，请检查模型配置或重试。") + ref);
+        if (e.kind === "tool_failed") note("工具执行未完成：" + e.name + ref);
       }
       scroll();
     }

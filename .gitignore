@@ -21,3 +21,5 @@ workspace.yaml
 *.pyc
 .workspace/
 workspace.local.*
+/logs/
+TestAgentV2-diagnostics*.zip
