@@ -42,6 +42,8 @@ def fail(error):
 
 
 def walk(item):
+    from shared.index_progress import tick
+
     root = Path(item["path"])
     if linked(root) or not root.is_dir() or root.resolve() != root:
         raise OSError("目录不可用")
@@ -65,7 +67,10 @@ def walk(item):
     for folder, dirs, files in os.walk(root, onerror=fail):
         base = Path(folder)
         dirs[:] = sorted(d for d in dirs if allowed(base / d)) if item["deep"] else []
-        for name in sorted(files):
+        tick()
+        for i, name in enumerate(sorted(files)):
+            if i % 128 == 0:
+                tick()
             p = base / name
             if p.suffix.lower()[1:] in item["types"] and allowed(p) and p.is_file():
                 yield p.relative_to(root).as_posix(), p

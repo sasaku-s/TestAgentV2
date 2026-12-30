@@ -16,7 +16,16 @@ def post_json(client, url, headers, payload, **options):
     """仅供无写入副作用的模型 API 使用，不接管业务工具的 HTTP 请求。"""
 
     def send():
-        response = client.post(url, headers=headers, json=payload)
+        try:
+            response = client.post(url, headers=headers, json=payload)
+        except httpx.TimeoutException:
+            from shared.index_progress import current
+
+            job = current.get()
+            if job:
+                with job.lock:
+                    job.timeouts += 1
+            raise
         response.raise_for_status()
         return response.json()
 

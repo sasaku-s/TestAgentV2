@@ -47,9 +47,14 @@ class Application:
             limits=Limits(input_tokens=cfg.INPUT_TOKENS),
             organizers=[m.organizer for m in entries if m.organizer],
             db=db or cfg.DATA_DIR / "chat.db",
-            tools=[t for m in entries for t in m.tools] + list(extra_tools),
+            tools=[
+                self.index.bind(name, t)
+                for name, m in self.modules.items.items()
+                for t in m.tools
+            ]
+            + list(extra_tools),
             recalls=[m.recall for m in entries if m.recall],
-            providers=[m.context for m in entries if m.context],
+            providers=[self.index.context] + [m.context for m in entries if m.context],
             system_prompt="\n".join([prompt] + [m.prompt for m in entries if m.prompt]),
         )
 

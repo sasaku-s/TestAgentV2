@@ -15,6 +15,7 @@ import os
 import re
 import tempfile
 import threading
+from shared import index_progress as progress
 from pathlib import Path
 
 import chromadb
@@ -357,7 +358,7 @@ def _matches_exclude(rel_path: str, file_path: Path, patterns: list[str]) -> boo
 def _corpus_fingerprint(ids: list[str], docs: list[str], metas: list[dict]) -> str:
     """对 BM25 语料的 id / 正文 / 元数据做稳定指纹，用于校验磁盘缓存是否仍有效。"""
     digest = hashlib.md5()
-    for cid, doc, meta in zip(ids, docs, metas):
+    for cid, doc, meta in zip(ids, docs, metas, strict=True):
         meta_json = json.dumps(
             meta, ensure_ascii=False, sort_keys=True, separators=(",", ":")
         )
@@ -476,7 +477,7 @@ class ChromaDocumentStore:
 
             existing = col.get(include=["metadatas"])
             old_by_source: dict[str, dict] = {}
-            for cid, meta in zip(existing["ids"], existing["metadatas"]):
+            for cid, meta in zip(existing["ids"], existing["metadatas"], strict=True):
                 src = meta.get("source", "")
                 entry = old_by_source.setdefault(
                     src,
@@ -495,15 +496,25 @@ class ChromaDocumentStore:
             failed_files = 0
             kb_mutated = False
 
-            for rel_path, doc_file in self.sources():
+            for rel_path, doc_file in progress.files(self.sources()):
                 suffix = doc_file.suffix.lower()
                 current_sources.add(rel_path)
+                selected = progress.selected(rel_path)
+                if selected is False:
+                    continue
 
-                file_hash, _, candidate_entry = inspect_file_hash(
-                    manifest, rel_path, doc_file
-                )
+                try:
+                    file_hash, _, candidate_entry = inspect_file_hash(
+                        manifest, rel_path, doc_file
+                    )
+                except OSError as exc:
+                    progress.failure(rel_path, exc)
+                    self.failures[rel_path] = type(exc).__name__
+                    failed_files += 1
+                    continue
                 if (
-                    rel_path != force
+                    not selected
+                    and rel_path != force
                     and not (
                         force and force.endswith("/") and rel_path.startswith(force)
                     )
@@ -516,7 +527,9 @@ class ChromaDocumentStore:
                     continue
 
                 try:
+                    progress.tick("parse")
                     sections = load_document(doc_file)
+                    progress.tick("split")
                     pieces = split_sections_to_chunks(doc_file.stem, sections)
                     if pieces:
                         ids = [f"{rel_path}#c{i}" for i in range(len(pieces))]
@@ -534,17 +547,20 @@ class ChromaDocumentStore:
                             for i, p in enumerate(pieces)
                         ]
                         # 最易失败的网络调用最先执行；失败即跳过，旧块原封不动
-                        embeddings = embed_docs(docs)
+                        embeddings = progress.vectors(embed_docs, docs)
+                        progress.writing()
+                        self._bm25_cache = None
                         col.upsert(
                             ids=ids,
                             documents=docs,
                             embeddings=embeddings,
                             metadatas=metas,
                         )
+                        current_ids = set(ids)
                         stale_ids = [
                             cid
                             for cid in old_by_source.get(rel_path, {}).get("ids", [])
-                            if cid not in set(ids)
+                            if cid not in current_ids
                         ]
                         if stale_ids:
                             col.delete(ids=stale_ids)
@@ -555,6 +571,8 @@ class ChromaDocumentStore:
                         # 文档合法解析但无有效切块：先清旧块，再提交指纹
                         old_ids = old_by_source.get(rel_path, {}).get("ids", [])
                         if old_ids:
+                            progress.writing()
+                            self._bm25_cache = None
                             col.delete(ids=old_ids)
                             kb_mutated = True
                         commit_file_hash(manifest, rel_path, candidate_entry)
@@ -562,6 +580,9 @@ class ChromaDocumentStore:
                     logger.warning(
                         "sync_doc_update_failed file=%s err=%s", rel_path, exc
                     )
+                    if isinstance(exc, progress.Cancelled):
+                        raise
+                    progress.failure(rel_path, exc)
                     self.failures[rel_path] = type(exc).__name__
                     failed_files += 1
                     continue
@@ -575,6 +596,7 @@ class ChromaDocumentStore:
                     for card in cards:
                         src = f"table://{card['table_name']}"
                         current_sources.add(src)
+                        progress.tick("schema")
                         if (
                             src in old_by_source
                             and old_by_source[src]["hash"] == card["schema_hash"]
@@ -582,7 +604,9 @@ class ChromaDocumentStore:
                             continue
                         try:
                             # 先算向量，失败保留旧名片；再 upsert，最后差集清多余旧 ID
-                            embeddings = embed_docs([card["text"]])
+                            embeddings = progress.vectors(embed_docs, [card["text"]])
+                            progress.writing()
+                            self._bm25_cache = None
                             new_ids = [f"{src}#c0"]
                             col.upsert(
                                 ids=new_ids,
@@ -614,6 +638,9 @@ class ChromaDocumentStore:
                                 card["table_name"],
                                 exc,
                             )
+                            if isinstance(exc, progress.Cancelled):
+                                raise
+                            progress.failure(src, exc)
                             self.failures[src] = type(exc).__name__
                             failed_files += 1
 
@@ -623,7 +650,10 @@ class ChromaDocumentStore:
                 deleted_sources = {
                     src for src in deleted_sources if not src.startswith("table://")
                 }
+            progress.check_removals(deleted_sources)
             for src in deleted_sources:
+                progress.writing()
+                self._bm25_cache = None
                 col.delete(ids=old_by_source[src]["ids"])
             if deleted_sources:
                 kb_mutated = True
@@ -634,6 +664,7 @@ class ChromaDocumentStore:
             # 尾部热切换（Warm Swap）：知识库发生变更时，由同步线程预先构建好
             # 新一代 BM25 索引并原子替换引用，在线检索零毛刺过渡，无冷启动空窗
             if kb_mutated:
+                progress.tick("bm25")
                 try:
                     with self._bm25_lock:
                         self._bm25_cache = self._build_bm25_index()
@@ -753,8 +784,11 @@ class ChromaDocumentStore:
 
         bm25 = BM25Okapi(tokenized_corpus) if tokenized_corpus else None
 
-        by_pos = {(m["source"], m["chunk_index"]): doc for m, doc in zip(metas, docs)}
-        idx_by_id = {cid: m["chunk_index"] for cid, m in zip(ids, metas)}
+        by_pos = {
+            (m["source"], m["chunk_index"]): doc
+            for m, doc in zip(metas, docs, strict=True)
+        }
+        idx_by_id = {cid: m["chunk_index"] for cid, m in zip(ids, metas, strict=True)}
         return {
             "bm25": bm25,
             "ids": ids,
@@ -834,7 +868,11 @@ class ChromaDocumentStore:
 
         hits = []
         for cid, doc, meta, dist in zip(
-            res["ids"][0], res["documents"][0], res["metadatas"][0], res["distances"][0]
+            res["ids"][0],
+            res["documents"][0],
+            res["metadatas"][0],
+            res["distances"][0],
+            strict=True,
         ):
             if dist <= max_distance:
                 hits.append(

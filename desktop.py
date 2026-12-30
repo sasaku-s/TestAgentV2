@@ -28,6 +28,7 @@ import config
 from agent_core import Session
 from app import Application
 from management import InvalidSettings, manage
+from shared.sync import IndexUnavailable
 
 STATIC = Path(__file__).parent / "frontend"
 render = (
@@ -120,7 +121,6 @@ class LocalServer(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), Handler)
         self.app = app
         self.origin = "http://127.0.0.1:" + str(self.server_port)
-        self.sync_lock = threading.Lock()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -226,25 +226,50 @@ class Handler(BaseHTTPRequestHandler):
             app = self.server.app
             if self.path == "/workspace-status" and app and runtime.profile:
                 return self.send(self.server.monitor.status())
-            if (
-                runtime.profile
-                and app
-                and app.index.state["status"] in ("running", "partial")
-                and (runtime.profile["mounts"] or runtime.profile.get("managed"))
-                and self.path
-                in (
-                    "/chat",
-                    "/retry",
-                    "/resume",
-                    "/manage/search",
-                    "/manage/preview",
-                    "/manage/library",
-                    "/files",
-                )
-            ):
+            # 索引控制由当前工作区处理。旧页面不能取消后续任务。
+            if app and self.path == "/manage/index-control":
+                key = data.get("job")
+                if not key:
+                    raise InvalidSettings("请刷新同步记录。")
+                if data.get("op") == "cancel":
+                    ok = app.index.cancel(key)
+                elif data.get("op") == "retry":
+                    ok = app.index.submit(retry=key) is not None
+                else:
+                    ok = False
+                if not ok:
+                    raise InvalidSettings("任务状态已变化，请刷新同步记录。")
+                return self.send({"ok": True})
+            if app and self.path == "/manage/index-report":
                 return self.send(
-                    {"error": "索引尚未就绪，请检查工作区同步记录后重试。"}, 409
+                    encode(app.index.diagnostic()),
+                    kind="application/json",
+                    filename="index-report.json",
                 )
+            if app and self.path in (
+                "/manage/library",
+                "/manage/search",
+                "/manage/preview",
+            ):
+                names = {
+                    "/manage/library": {"database", "knowledge"},
+                    "/manage/search": {"knowledge"},
+                    "/manage/preview": {
+                        "knowledge" if data.get("kind") == "doc" else "database"
+                    },
+                }
+
+                try:
+                    with app.index.read(names[self.path]):
+                        result = manage(self.path, app, s, data)
+                except IndexUnavailable:
+                    return self.send(
+                        {
+                            "error": "所需索引暂不可用，可在工作区 → 同步记录查看进度或重试。普通聊天可继续。"
+                        },
+                        409,
+                    )
+                return self.send(result)
             if self.path == "/manage/file-zip" and app:
                 if "file_archive" not in app.modules.services:
                     raise InvalidSettings("未启用导出模块。")
@@ -267,28 +292,29 @@ class Handler(BaseHTTPRequestHandler):
                     for m in runtime.profile["mounts"]
                 ):
                     return self.send({"error": "目录未启用"}, 400)
-                if app.index.state["status"] == "running":
+                if (
+                    app.index.submit(("mounts/" + target + "/") if target else None)
+                    is None
+                ):
                     return self.send({"error": "同步中"}, 409)
-                app.index.state = {"status": "running"}
-                app.index.pool.submit(
-                    app.index.run, ("mounts/" + target + "/") if target else None
-                )
                 return self.send({"started": True})
             if action == "/state":
                 return self.send(view(app, s))
             if action == "/files":
+                tables = []
+                if data.get("tables"):
+                    with app.index.read({"database"}):
+                        tables = [
+                            item["table_name"]
+                            for item in services.get("tables", lambda: [])()
+                        ]
                 return self.send(
                     dict(
                         uploads=list(uploads(app)),
                         exports=[
                             p.name for p in services.get("downloads", lambda _: [])(s)
                         ],
-                        tables=[
-                            item["table_name"]
-                            for item in services.get("tables", lambda: [])()
-                        ]
-                        if data.get("tables")
-                        else [],
+                        tables=tables,
                     )
                 )
             if action == "/download":
@@ -301,7 +327,7 @@ class Handler(BaseHTTPRequestHandler):
                     p.read_bytes(), kind="application/octet-stream", filename=p.name
                 )
             if action in ("/sync", "/upload", "/remove"):
-                with self.server.sync_lock:
+                with app.index.edit_sources():
                     if action == "/upload":
                         name = data["name"]
                         if (
@@ -313,15 +339,15 @@ class Handler(BaseHTTPRequestHandler):
                                 e for m in mods.items.values() for e in m.extensions
                             ]
                         ):
-                            return self.send({"error": "文件名或格式不支持。"}, 400)
+                            raise InvalidSettings("文件名或格式不支持。")
                         content = base64.b64decode(data["body"], validate=True)
                         config.UPLOAD_DIR.mkdir(exist_ok=True, parents=True)
                         with (config.UPLOAD_DIR / name).open("xb") as f:
                             f.write(content)
                     if action == "/remove":
                         uploads(app)[data["name"]].unlink()
-                    stats = app.index.run()
-                    return self.send({"stats": stats})
+                    task = app.index.submit()
+                return self.send({"stats": task.result()})
             if action == "/online":
                 services["set_online"](s, data["enabled"] is True)
                 return self.send({"online": services["online"](s)})
@@ -340,6 +366,10 @@ class Handler(BaseHTTPRequestHandler):
                 events = agent.retry(s)
             else:
                 return self.send({}, 404)
+        except IndexUnavailable:
+            return self.send(
+                {"error": "索引正在更新或暂不可用，请查看工作区同步记录。"}, 409
+            )
         except InvalidSettings as exc:
             return self.failure(str(exc), exc)
         except FileExistsError:
@@ -406,6 +436,8 @@ def main():
             host.picker.close()
             host.close()
         if monitor_task:
+            if app.index.job:
+                app.index.cancel(app.index.job.id)
             monitor_task.close()
         if app:
             app.close()

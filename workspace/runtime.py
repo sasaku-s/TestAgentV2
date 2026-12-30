@@ -63,7 +63,10 @@ class Monitor:
 
     def _record(self):
         state = self.index.state
-        if state.get("status") not in ("done", "partial") or state is self.last:
+        if (
+            state.get("status") not in ("done", "partial", "cancelled")
+            or state is self.last
+        ):
             return
         stats = state.get("stats", {})
         self.logs = [
@@ -102,7 +105,9 @@ class Monitor:
                         and previous is not None
                         and previous != current
                     ):
-                        self.index.run()
+                        if self.index.submit() is None:
+                            self.stop.wait(2)
+                            continue
                     previous = current
                 self.issue = ""
             except Exception as exc:
@@ -116,7 +121,7 @@ class Monitor:
             if m["enabled"] and not Path(m["path"]).is_dir():
                 counts[m["id"]] = -1
         return dict(
-            index=self.index.state, logs=self.logs, issue=self.issue, counts=counts
+            index=self.index.report(), logs=self.logs, issue=self.issue, counts=counts
         )
 
     def close(self):

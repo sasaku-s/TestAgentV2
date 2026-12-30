@@ -28,7 +28,7 @@ EVENTS = {
 }
 CODES = set(
     """auth quota rate_limit wait_budget network invalid_request unfinished cancelled
-invalid_arguments outcome_unknown missing configuration failed other ok blocked
+temporary BadZipFile InvalidInputException IOException FileDataError starting invalid_arguments outcome_unknown missing configuration failed other ok blocked
 TimeoutError ConnectionError PermissionError FileNotFoundError ValueError KeyError
 AttributeError RuntimeError ImportError ModuleNotFoundError TypeError IndexError
 InvalidSettings OSError OperationalError OverflowError UnicodeDecodeError JSONDecodeError
@@ -96,7 +96,7 @@ class Journal:
         with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as z:
             z.writestr(
                 "environment.txt",
-                f"TestAgentV2 2.2.2 + diagnostics.1\nPython {platform.python_version()}\nOS {sys.platform}\nUTC | ID | event | area | code | source | line\n",
+                f"TestAgentV2 2.2.3\nPython {platform.python_version()}\nOS {sys.platform}\nUTC | ID | event | area | code | source | line\n",
             )
             for name, content in files.items():
                 z.writestr(name, content)

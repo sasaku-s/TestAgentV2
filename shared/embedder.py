@@ -6,6 +6,8 @@
 """
 
 import math
+from contextvars import copy_context
+from shared import index_progress as progress
 import threading
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from functools import lru_cache
@@ -48,13 +50,17 @@ def _get_local_model():
 # ==================== 【块 2】OpenAI 兼容 /embeddings API 客户端 ====================
 def _embed_batch(client, url, headers, batch, abort_event=None):
     """并发批次共享请求预算，兄弟任务失败时中止等待。"""
+    job = progress.current.get()
+    if job:
+        job.tick("api")
     payload = post_json(
         client,
         url,
         headers,
         {"model": EMBED_MODEL, "input": batch},
         retries=EMBED_MAX_RETRIES,
-        abort=abort_event,
+        abort=abort_event if abort_event is not None else (job.stop if job else None),
+        **({"emit": progress.api_event} if job else {}),
     )
     items = payload.get("data") if isinstance(payload, dict) else None
     if not isinstance(items, list) or len(items) != len(batch):
@@ -69,7 +75,12 @@ def _embed_batch(client, url, headers, batch, abort_event=None):
         raise RuntimeError("Embedding API 返回缺少合法的 index 字段。") from exc
     if indices != list(range(len(batch))):
         raise RuntimeError(f"Embedding API 返回 index 不连续：{indices}")
-    return [item["embedding"] for item in ordered]
+    vectors = [item["embedding"] for item in ordered]
+    if job:
+        with job.lock:
+            job.embedded += len(batch)
+        job.tick("api", True)
+    return vectors
 
 
 def _embed_via_api(texts: list[str]) -> list[list[float]]:
@@ -112,6 +123,7 @@ def _embed_via_api(texts: list[str]) -> list[list[float]]:
             while next_idx < len(batches) and len(pending) < workers:
                 pending[
                     executor.submit(
+                        copy_context().run,
                         _embed_batch,
                         client,
                         url,
@@ -122,13 +134,20 @@ def _embed_via_api(texts: list[str]) -> list[list[float]]:
                 ] = next_idx
                 next_idx += 1
             while pending:
-                done, _ = wait(pending, return_when=FIRST_COMPLETED)
+                # 只在索引任务中轮询取消。正在发送的 HTTP 请求由有限超时收尾。
+                job = progress.current.get()
+                if job:
+                    job.tick()
+                done, _ = wait(
+                    pending, timeout=0.5 if job else None, return_when=FIRST_COMPLETED
+                )
                 for future in done:
                     idx = pending.pop(future)
                     slots[idx] = future.result()
                     if next_idx < len(batches):
                         pending[
                             executor.submit(
+                                copy_context().run,
                                 _embed_batch,
                                 client,
                                 url,

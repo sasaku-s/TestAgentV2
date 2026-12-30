@@ -23,9 +23,12 @@ MD5_CHUNK_SIZE = 64 * 1024
 
 def file_md5(path: Path, chunk_size: int = MD5_CHUNK_SIZE) -> str:
     """以固定大小分块流式计算文件 MD5，避免大文件一次性读入内存。"""
+    from shared.index_progress import tick
+
     digest = hashlib.md5()
     with path.open("rb") as fh:
         for chunk in iter(lambda: fh.read(chunk_size), b""):
+            tick(advance=True)
             digest.update(chunk)
     return digest.hexdigest()
 

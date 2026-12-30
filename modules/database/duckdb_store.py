@@ -13,6 +13,7 @@ import json
 import logging
 import re
 import threading
+from shared import index_progress as progress
 import time
 from pathlib import Path
 
@@ -376,14 +377,24 @@ class DuckDBTableStore:
                     used_table_names.add(tbl)
 
                 current_sources: set[str] = set()
-                for rel_path, file_path in tabular_files:
+                for rel_path, file_path in progress.files(tabular_files):
                     current_sources.add(rel_path)
-                    file_hash, _, candidate_entry = inspect_file_hash(
-                        manifest, rel_path, file_path
-                    )
+                    selected = progress.selected(rel_path)
+                    if selected is False:
+                        continue
+                    try:
+                        file_hash, _, candidate_entry = inspect_file_hash(
+                            manifest, rel_path, file_path
+                        )
+                    except OSError as exc:
+                        progress.failure(rel_path, exc)
+                        self.failures[rel_path] = type(exc).__name__
+                        failed_files += 1
+                        continue
 
                     if (
-                        rel_path != force
+                        not selected
+                        and rel_path != force
                         and not (
                             force and force.endswith("/") and rel_path.startswith(force)
                         )
@@ -395,11 +406,15 @@ class DuckDBTableStore:
                         continue
 
                     try:
+                        progress.tick("parse")
                         parsed_sheets = self._parse_file_sheets(file_path)
                     except Exception as exc:
                         logger.warning(
                             "tabular_parse_failed file=%s err=%s", rel_path, exc
                         )
+                        if isinstance(exc, progress.Cancelled):
+                            raise
+                        progress.failure(rel_path, exc)
                         self.failures[rel_path] = type(exc).__name__
                         failed_files += 1
                         continue
@@ -407,6 +422,7 @@ class DuckDBTableStore:
                     # 事务包裹单文件入库：任一环节失败整体回滚，且不更新该文件的 manifest 条目
                     saved_used_names: set[str] | None = None
                     try:
+                        progress.writing()
                         conn.execute("BEGIN TRANSACTION")
                         saved_used_names = set(used_table_names)
                         # 清理该文件原来的旧表
@@ -481,6 +497,9 @@ class DuckDBTableStore:
                         logger.warning(
                             "tabular_ingest_failed file=%s err=%s", rel_path, exc
                         )
+                        if isinstance(exc, progress.Cancelled):
+                            raise
+                        progress.failure(rel_path, exc)
                         self.failures[rel_path] = type(exc).__name__
                         failed_files += 1
                         continue
@@ -489,7 +508,9 @@ class DuckDBTableStore:
                     updated_files += 1
 
                 deleted_sources = set(existing_by_source.keys()) - current_sources
+                progress.check_removals(deleted_sources)
                 for src in deleted_sources:
+                    progress.writing()
                     for old_tbl in existing_by_source[src]["tables"]:
                         conn.execute(f'DROP TABLE IF EXISTS "{old_tbl}"')
                     conn.execute(

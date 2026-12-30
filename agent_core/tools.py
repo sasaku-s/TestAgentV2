@@ -1,4 +1,5 @@
 import json
+from contextlib import nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Callable
@@ -34,6 +35,7 @@ class Tool:
     parallel: bool = False
     allowed: Callable = lambda s, args: True
     cacheable: bool = False
+    lease: Callable = nullcontext
 
     def __post_init__(self):
         if self.cacheable and (self.writes or self.approval):
@@ -99,7 +101,8 @@ class Registry:
             token = _scope.set(s)
             source = _origin.set((s.thread, rid))
             try:
-                value = item.action.invoke(call["args"])
+                with item.lease():
+                    value = item.action.invoke(call["args"])
                 if item.after:
                     previous = [
                         msg

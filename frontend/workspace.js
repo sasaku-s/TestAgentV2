@@ -116,6 +116,76 @@ const spaces = (() => {
     btn(root,"配置全局 API 地址与密钥",modelSettings,"mini");
     btn(root,"保存检索设置",()=>confirm("向量模型变更需要重新索引，远程服务将收到资料片段。确定继续？")&&commit("models",Object.fromEntries(Object.entries(fields).map(([k,v])=>[k,v.value]))),"primary");
   }
+  const labels={running:"正在同步",done:"同步完成",partial:"部分失败",idle:"等待同步",cancelled:"已取消"};
+  const phases={scan:"扫描目录",hash:"核对文件",parse:"解析文件",split:"文档分块",api:"等待向量 API",embed:"计算向量",schema:"表结构",write:"写入索引",bm25:"构建关键词索引",finish:"校验结果",readers:"等待已有检索完成"};
+  const reasons={missing:"资料目录不可用，已保留旧索引",reconcile:"清单已变化，请点击立即同步",auth:"鉴权失败",quota:"服务额度不足",network:"网络中断或超时",temporary:"服务暂不可用",rate_limit:"API 限流",capacity:"本地配额等待",wait_budget:"超出等待预算",PermissionError:"文件访问被拒绝",FileNotFoundError:"文件已移走，请立即同步",BadZipFile:"文档容器损坏",FileDataError:"文档无法解析",TimeoutError:"请求超时",failed:"处理失败"};
+  const reason=key=>reasons[key]||key;
+  const moduleName=key=>({knowledge:"文档",database:"表格",scan:"准备"})[key]||key;
+  function headline(x){
+    if(x.cancelling)return "等待安全停止";
+    if(x.stalled)return "疑似停滞 · "+x.progress_age+" 秒无进展";
+    if(x.status!=="running")return labels[x.status]||"未知状态";
+    const wait=x.waits?.[0];
+    return (moduleName(x.stage)||"同步")+" · "+(wait?reason(wait.reason):phases[x.phase]||"处理中");
+  }
+  function badge(x){
+    const b=$("indexBadge");
+    b.dataset.running=x?.status==="running"?"yes":"no";
+    b.hidden=!x?.status||x.status==="idle";
+    if(b.hidden)return;
+    b.classList.toggle("indexWarning",x.stalled||x.status==="partial");
+    b.textContent=headline(x)+(x.status==="running"&&x.total_files?"  "+x.processed_files+"/"+x.total_files:"");
+    b.title="打开同步记录";
+  }
+  // 侧栏只取轻量状态，工作区打开后由同一份详情快照更新。
+  async function watchIndex(first=true){
+    try {
+      if(area.hidden&&(first||!document.hidden))badge(await api("manage/index"));
+    }catch{$("indexBadge").textContent="同步状态暂不可用";}
+    finally{
+      const running=area.hidden&&$("indexBadge").dataset.running==="yes";
+      setTimeout(()=>watchIndex(false),running?2000:10000);
+    }
+  }
+  async function control(op,x){
+    if(op==="cancel"&&!confirm("在安全边界停止？已提交的文件会保留，后续可点击立即同步。"))return;
+    if(op==="retry"&&!confirm("重试失败文件？向量服务可能产生调用费用。"))return;
+    await api("manage/index-control",{op,job:x.job});
+    await open();
+  }
+  async function downloadReport(){
+    const response=await req("manage/index-report");
+    const a=document.createElement("a");
+    a.href=URL.createObjectURL(await response.blob());
+    a.download="TestAgentV2-index-report.json";
+    a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+  }
+  function progress(parent,x){
+    const box=el(parent,"section","","indexPanel");
+    el(box,"strong",headline(x));
+    if(x.job){
+      const files=x.processed_files+" / "+x.total_files+" 已发现文件";
+      const chunks=x.embedded_chunks+" / "+x.total_chunks+" 向量（已完成 / 已发现）";
+      el(box,"p",files+"　·　"+chunks);
+      if(x.total_files){
+        const bar=el(box,"progress");
+        bar.max=x.total_files;bar.value=x.processed_files;
+      }
+      el(box,"p","耗时 "+x.elapsed+" 秒 · API 超时 "+x.timeouts+" 次 · 重试 "+x.retries+" 次"+(x.status==="running"?" · 最近进展 "+x.progress_age+" 秒前 · 线程活动 "+x.heartbeat_age+" 秒前":""));
+      if(x.stalled)el(box,"p","可能在等待大文件、模型或网络响应。当前阶段 "+(phases[x.phase]||x.phase)+"，尚不能确认卡死。");
+      for(const wait of x.waits)el(box,"p",reason(wait.reason)+" · 等待 "+wait.seconds+" 秒 · 重试 "+wait.attempt+"/"+wait.maximum);
+      if(x.blocked.length)el(box,"p",x.blocked.map(moduleName).join("、")+"检索暂停，普通聊天仍可用。");
+      if(x.fallback.length)el(box,"p",x.fallback.map(moduleName).join("、")+"沿用上次完整索引，内容可能过期。");
+      if(x.status==="running"&&!x.cancelling)btn(box,"取消同步",()=>control("cancel",x),"mini");
+      if(x.retryable)btn(box,"仅重试失败文件",()=>control("retry",x),"primary");
+      for(const issue of x.issues||[])el(box,"p",moduleName(issue.stage)+" · "+reason(issue.reason)+(issue.ref?" · 编号 "+issue.ref:""));
+      if(x.failure_count)el(box,"p","失败 "+x.failure_count+" 项，最多显示前 100 项");
+      for(const f of x.failures)el(box,"p",f.source+" · "+(phases[f.phase]||f.phase)+" · "+reason(f.reason)+(f.ref?" · 编号 "+f.ref:""));
+    }
+    btn(box,"导出索引诊断报告",downloadReport,"mini");
+    btn(box,"导出运行日志",downloadDiagnostics,"mini");
+  }
   async function open(){
     if(busy)return note("请先等待当前任务完成");
     clearTimeout(poll);
@@ -142,7 +212,7 @@ const spaces = (() => {
     const summary=el(title,"div","正在读取状态…");
     btn(banner,"编辑",()=>rename(false));
     btn(banner,"切换工作区",choose);
-    if(!state.setup)btn(banner,"立即同步",()=>sync(),"primary");
+    const startButton=state.setup?null:btn(banner,"立即同步",()=>sync(),"primary");
     const rows={};
     if(tab===1)models(root,w);
     if(tab===0){
@@ -169,15 +239,16 @@ const spaces = (() => {
       const s=await api("workspace-status");
       if(!root.isConnected||area.hidden)return;
       if(s.setup){summary.textContent="请先配置对话模型并重启服务";btn(banner,"配置全局模型",modelSettings,"primary");return}
-      const labels={running:"正在同步",done:"同步完成",partial:"部分失败",idle:"等待同步"};
-      summary.textContent=w.mounts.length+" 个挂载目录 · "+labels[s.index.status]+" "+(s.index.stage||"")+" "+(s.issue||"");
+      badge(s.index);
+      if(startButton)startButton.disabled=s.index.status==="running";
+      summary.textContent=w.mounts.length+" 个挂载目录 · "+headline(s.index)+" "+(s.issue||"");
       for(const [id,node] of Object.entries(rows)){
         const count=s.counts[id];
         node.textContent=count==null?"已暂停":count<0?"目录不可用":count+" 份文件 · 已启用";
       }
       if(tab===2){
         logs.replaceChildren();
-        if(s.index.stage)el(logs,"p","已完成 "+s.index.completed.length+" 个阶段，正在处理 "+s.index.stage);
+        progress(logs,s.index);
         if(!s.logs.length)el(logs,"p","暂无同步记录");
         for(const r of s.logs)el(logs,"p",r.time+"　"+labels[r.status]+" · 更新 "+r.updated+" · 失败 "+r.failed+" "+r.errors.join(" "));
       }
@@ -190,6 +261,7 @@ const spaces = (() => {
     window.wsVersion=catalog.version;
     $("spaceSwitch").textContent=(current()?.name||"新建工作区")+"　⌄";
     $("spaceSwitch").onclick=()=>current()?choose():rename(true);
+    $("indexBadge").onclick=()=>safe(()=>{tab=2;return open()});
     $("workspaceBtn").onclick=()=>safe(open);
     $("recent").addEventListener("click",close,true);
     for(const key of ["new","files","memories","exports"])$(key).addEventListener("click",close,true);
@@ -201,6 +273,7 @@ const spaces = (() => {
       el(area,"p","正在加载工作区…","wsRoot");
     }
     try { await load(); } finally { if(displayPanel) await open(); }
+    if(current()&&!state.setup)watchIndex();
   }
   return {init,close};
 })();

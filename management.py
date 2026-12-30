@@ -17,7 +17,7 @@ def manage(action, app, s, data):
             raise InvalidSettings("未启用导出模块。")
         return services["file_manager"](s, data, app.agent.store)
     if action == "/manage/index":
-        return app.index.state
+        return app.index.diagnostic()
     if action == "/manage/library":
         entries = []
         for key, kind in (("documents", "doc"), ("sheets", "table")):
