@@ -148,6 +148,7 @@ class Agent:
                     {
                         "text": str(final.values["messages"][-1].text),
                         "reason": final.values["stop"],
+                        "rid": final.values["rid"],
                     },
                 )
         finally:

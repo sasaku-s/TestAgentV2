@@ -49,6 +49,7 @@ class Store:
         self.conn.executescript("""
         PRAGMA journal_mode=WAL;
         CREATE TABLE IF NOT EXISTS turns(seq INTEGER PRIMARY KEY, sid TEXT, rid TEXT, body TEXT, UNIQUE(sid,rid));
+        CREATE INDEX IF NOT EXISTS turns_by_session ON turns(sid,seq);
         CREATE TABLE IF NOT EXISTS notes(owner TEXT, k TEXT, v TEXT, PRIMARY KEY(owner,k));
         CREATE TABLE IF NOT EXISTS summaries(sid TEXT PRIMARY KEY, upto INTEGER, body TEXT);
         CREATE TABLE IF NOT EXISTS effects(k TEXT PRIMARY KEY, result TEXT);
@@ -106,11 +107,16 @@ class Store:
             "已停止本轮执行，请核对已完成的步骤。",
         )
 
-    def located_history(self, s):
+    def located_history(self, s, *, cursor=None, latest=False):
         """索引使用整轮原序号，包含不显示的工具步骤，跨刷新保持稳定。"""
-        for rid, body in self.execute(
-            "SELECT rid,body FROM turns WHERE sid=? ORDER BY seq", (s.key,)
-        ):
+        # 同一条 SQL 取游标与消息。增量回复只解析末轮，并带上前一轮 ID 供客户端校验。
+        sql = "SELECT rid,body FROM turns WHERE sid=? ORDER BY seq"
+        rows = self.execute(sql + (" DESC LIMIT 2" if latest else ""), (s.key,))
+        if cursor is not None:
+            cursor["revision"] = rows[0 if latest else -1][0] if rows else None
+            if latest:
+                cursor["previous"] = rows[1][0] if len(rows) > 1 else None
+        for rid, body in rows[:1] if latest else rows:
             turn = messages_from_dict(json.loads(body))
             completed = self._completed(turn)
             for i, m in enumerate(turn):

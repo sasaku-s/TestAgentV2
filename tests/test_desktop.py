@@ -90,6 +90,18 @@ class BrowserAPI(unittest.TestCase):
                     all(p.stat().st_size <= 150 for p in Path(tmp).iterdir())
                 )
 
+    def test_delta(self):
+        """增量响应包含同一份安全 HTML、计费指标和稳定导出定位。"""
+        before = json.loads(self.post("state", thread="delta-test"))
+        events = self.post(
+            "chat", thread="delta-test", text="增量", delta=True
+        ).splitlines()
+        delta = json.loads(events[-1])["delta"]
+        full = json.loads(self.post("state", thread="delta-test"))
+        self.assertEqual(delta["previous"], before["revision"])
+        self.assertEqual(delta["revision"], full["revision"])
+        self.assertEqual(before["messages"] + delta["messages"], full["messages"])
+
     def test_roundtrip(self):
         self.assertIn(b"turn_completed", self.post("chat", text="page test"))
         result = json.loads(self.post("state"))

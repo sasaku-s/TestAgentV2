@@ -44,9 +44,9 @@ def encode(obj):
 
 def conversations(agent, s):
     rows = agent.store.execute("""
-        SELECT sid, json_extract(body,'$[0].data.content') FROM turns
-        WHERE seq IN (SELECT min(seq) FROM turns GROUP BY sid)
-        ORDER BY (SELECT max(seq) FROM turns t WHERE t.sid=turns.sid) DESC""")
+        WITH bounds AS (SELECT min(seq) AS first_seq, max(seq) AS last_seq FROM turns GROUP BY sid)
+        SELECT sid, json_extract(body,'$[0].data.content') FROM bounds
+        JOIN turns ON seq=first_seq ORDER BY last_seq DESC""")
     result = {}
     for sid, text in rows:
         workspace, user, thread = json.loads(sid)
@@ -63,13 +63,8 @@ def conversations(agent, s):
     return result
 
 
-def view(app, s):
-    agent = app.agent
-    modules = app.modules
-    state = agent.status(s)
-    msgs = chain(
-        agent.store.located_history(s), ((m, None) for m in state.pop("messages"))
-    )
+def _render_messages(msgs):
+    """全量与增量共享 Markdown 渲染、导出定位、工具状态及计费字段。"""
     history = []
     for m, locator in msgs:
         if m.type in ("human", "ai") and m.text:
@@ -92,12 +87,37 @@ def view(app, s):
                     ms=(m.artifact or {}).get("elapsed_ms"),
                 )
             )
+    return history
+
+
+def latest_turn(app, s, rid):
+    cursor = {}
+    messages = _render_messages(
+        app.agent.store.located_history(s, cursor=cursor, latest=True)
+    )
+    if cursor["revision"] != rid or not messages or not messages[-1].get("locator"):
+        return None
+    online = app.modules.services.get("online")
+    return {**cursor, "messages": messages, "online": online(s) if online else None}
+
+
+def view(app, s):
+    agent = app.agent
+    modules = app.modules
+    state = agent.status(s)
+    cursor = {}
+    msgs = chain(
+        agent.store.located_history(s, cursor=cursor),
+        ((m, None) for m in state.pop("messages")),
+    )
+    history = _render_messages(msgs)
     caps = modules.services
     return dict(
         model=config.LLM_MODEL,
         sync=app.index.state,
         modules=list(modules.items),
         chats=conversations(agent, s),
+        revision=cursor["revision"],
         messages=history,
         extensions=[e for m in modules.items.values() for e in m.extensions],
         online=caps["online"](s) if "online" in caps else None,
@@ -380,6 +400,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             for event in events:
                 payload = {"kind": event.kind, **event.data}
+                if event.kind == "turn_completed" and action == "/chat" and data.get("delta"):
+                    payload["delta"] = latest_turn(app,s,payload["rid"])
                 if event.kind in ("turn_failed", "tool_failed"):
                     area = (
                         "chat"

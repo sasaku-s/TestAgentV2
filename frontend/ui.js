@@ -386,7 +386,8 @@ const failures = {
 async function run(action, data) {
   if (busy) return;
   busy = true;
-  stamp++;
+  const version = ++stamp, log = $("log"), boundary = log.childElementCount;
+  let delta = null;
   $("pending").replaceChildren();
   body.classList.remove("empty");
   if (data.text) {
@@ -401,7 +402,7 @@ async function run(action, data) {
   scroll();
   try {
     const trace = activity.live(output);
-    const res = await req(action, data);
+    const res = await req(action, action === "chat" ? {...data, delta:true} : data);
     let buffer = "";
     for await (const part of res.body.pipeThrough(new TextDecoderStream())) {
       buffer += part;
@@ -409,6 +410,7 @@ async function run(action, data) {
       buffer = lines.pop();
       for (const line of lines) {
         const e = JSON.parse(line);
+        if (e.kind === "turn_completed") delta = e.delta;
         if (e.kind === "request_wait") {
           finishWait();
           finishWait = waitPanel(output, e);
@@ -433,7 +435,23 @@ async function run(action, data) {
   } finally {
     finishWait();
     busy = false;
-    await load();
+    // 只有历史游标连续且页面未切换时才替换本轮临时节点。审批、断流或跨窗口变更完整刷新。
+    if (version === stamp && delta && delta.previous === state.revision &&
+        delta.messages?.[0]?.role === "human" && delta.messages.at(-1)?.locator) {
+      while (log.childElementCount > boundary) log.lastElementChild.remove();
+      state.messages.push(...delta.messages);
+      state.revision = delta.revision;
+      state.online = delta.online;
+      $("online").classList.toggle("on", !!state.online);
+      $("online").title = state.online ? "点击关闭联网" : "允许联网 15 分钟";
+      state.chats = {[thread]: state.chats[thread] || Array.from(delta.messages[0].text.trim()).slice(0,65).join(""), ...state.chats};
+      list($("recent"));
+      delta.messages.forEach(display);
+      resize();
+      scroll();
+    } else {
+      await load();
+    }
   }
 }
 $("send").onclick = () => safe(() => run("chat", { text: input.value }));
