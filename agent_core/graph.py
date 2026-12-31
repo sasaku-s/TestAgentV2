@@ -51,14 +51,9 @@ def build_graph(model, registry, context, store, limits):
             emit(Event("no_progress", {}))
         bound = model.bind_tools(schemas) if schemas else model
         report = {}
-        prompt = context.build(scope, state["messages"], schemas, report)
-        if summarize:
-            prompt[0] = prompt[0].model_copy(
-                update={
-                    "content": prompt[0].content
-                    + "\n重复查询未获得新信息。本步仅依据已有结果回答，证据不足请说明缺失项。"
-                }
-            )
+        prompt = context.build(
+            scope, state["messages"], schemas, report, summarize=summarize
+        )
         # 流一旦已经展示正文，交给 checkpoint 手动恢复，禁止自动拼接两次回答。
         streamed = False
 

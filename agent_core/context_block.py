@@ -12,6 +12,9 @@ class ContextBlock:
     name: str
     content: str
     references: tuple = ()
+    # 数值越小越早裁剪。None 表示必须保留的运行规则或数据可用性警告。
+    priority: int | None = 0
+    payload: object = None
 
 
 class RecallProvider(Protocol):

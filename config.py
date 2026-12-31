@@ -330,3 +330,19 @@ if EMBED_PROVIDER == "onnx":
     EMBED_MODEL = "Xenova/bge-small-zh-v1.5-int8"
 if RERANK_PROVIDER == "onnx":
     RERANK_MODEL = "Xenova/bge-reranker-base-int8"
+
+
+def embedding_identity(*, legacy=False):
+    """内置模型按算法版本识别。外部服务及自定义权重继续按来源隔离。"""
+    if EMBED_PROVIDER == "api":
+        return EMBED_API_BASE or LLM_BASE_URL
+    if EMBED_PROVIDER == "hash" and not legacy:
+        return "offline-ngram-1024-v1"
+    if EMBED_PROVIDER == "onnx":
+        from install_models import REVISIONS
+
+        revision = REVISIONS["bge-small-zh-v1.5"]
+        # 只允许与 2.3.0 同一版的内置权重继承旧路径指纹。
+        if not legacy or revision != "75c43b069aac4d136ba6bc1122f995fedcfd2781":
+            return "onnx-int8-cls-v1:" + revision
+    return str(MODEL_CACHE_DIR)

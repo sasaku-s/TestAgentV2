@@ -104,7 +104,7 @@ class Journal:
         with zipfile.ZipFile(data, "w", zipfile.ZIP_DEFLATED) as z:
             z.writestr(
                 "environment.txt",
-                f"TestAgentV2 2.3.0\nPython {platform.python_version()}\nOS {sys.platform}\nUTC | ID | event | area | code | source | line\n",
+                f"TestAgentV2 2.3.1\nPython {platform.python_version()}\nOS {sys.platform}\nUTC | ID | event | area | code | source | line\n",
             )
             for name, content in files.items():
                 z.writestr(name, content)

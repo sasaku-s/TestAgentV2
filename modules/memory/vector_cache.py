@@ -11,15 +11,13 @@ import config
 from .schemas import MemoryRecord
 
 
-def model_key():
+def model_key(*, legacy=False):
     # 只保存摘要，区分同名模型的不同服务，不写入端点或凭据。
     parts = (
         "v1",
         config.EMBED_PROVIDER,
         config.EMBED_MODEL,
-        (config.EMBED_API_BASE or config.LLM_BASE_URL)
-        if config.EMBED_PROVIDER == "api"
-        else str(config.MODEL_CACHE_DIR),
+        config.embedding_identity(legacy=legacy),
         config.QUERY_INSTRUCTION,
     )
     return sha256(repr(parts).encode()).hexdigest()
@@ -27,14 +25,17 @@ def model_key():
 
 def read_cache(db, keys, shared):
     result = {}
+    current, old = model_key(), model_key(legacy=True)
     for scope, schema in (("workspace", "main"), ("global", "shared")):
         if scope == "global" and not shared:
             continue
-        for key, digest, blob in db.execute(
-            f"SELECT id,digest,vector FROM {schema}.vectors WHERE owner=? AND model=?",
-            (keys[scope], model_key()),
+        for key, digest, blob, model in db.execute(
+            f"SELECT id,digest,vector,model FROM {schema}.vectors WHERE owner=? AND model IN (?,?)",
+            (keys[scope], current, old),
         ):
-            result[(scope, key, digest)] = blob
+            item = (scope, key, digest)
+            if model == current or item not in result:
+                result[item] = (blob, model != current)
     return result
 
 
@@ -45,10 +46,16 @@ def encode(records: list[MemoryRecord], cache, keys, dimension, embed):
     updates = defaultdict(list)
     for index, row in enumerate(records):
         digest = sha256(row["content"].encode()).hexdigest()
-        blob = cache.get((row["scope"], row["id"], digest))
+        blob, legacy = cache.get((row["scope"], row["id"], digest), (None, False))
         if isinstance(blob, bytes) and len(blob) == 8 * dimension:
             vector = np.frombuffer(blob, dtype="<f8")
             if np.isfinite(vector).all():
+                # 跟随调用方版本复核提交，避免读快照期间写入。
+                if legacy:
+                    scope = row["scope"]
+                    updates[scope].append(
+                        (keys[scope], row["id"], model_key(), digest, blob)
+                    )
                 vectors.append(vector)
                 continue
         if blob is not None:

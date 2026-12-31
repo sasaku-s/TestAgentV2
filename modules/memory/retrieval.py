@@ -90,9 +90,9 @@ def _blocks(results):
     groups = {}
     for r in results:
         name = LABELS.get(r["kind"], "长期记忆")
-        groups.setdefault(name, []).append(r)
+        groups.setdefault((name, bool(r.get("pinned"))), []).append(r)
     output = []
-    for name, items in groups.items():
+    for (name, pinned), items in groups.items():
         data = [
             dict(content=r["content"], state=r.get("state", "active"), scope=r["scope"])
             for r in items
@@ -109,7 +109,11 @@ def _blocks(results):
         )
         output.append(
             ContextBlock(
-                name, name + "（仅供参考）" + json.dumps(data, ensure_ascii=False), refs
+                name,
+                name + "（仅供参考）" + json.dumps(data, ensure_ascii=False),
+                refs,
+                priority=1 if pinned else 0,
+                payload={name: data},
             )
         )
     return output

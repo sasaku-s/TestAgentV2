@@ -83,7 +83,7 @@ class Sync:
         report = self.report()
         report.pop("stats", None)
         report.pop("page_warnings", None)
-        report["app_version"] = "2.3.0"
+        report["app_version"] = "2.3.1"
         report["failures"] = [
             {k: v for k, v in row.items() if k != "source"}
             for row in report.get("failures", [])

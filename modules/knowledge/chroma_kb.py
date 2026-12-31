@@ -375,14 +375,33 @@ def _digest(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def _vector_profile():
-    """不保存网关地址和凭据，模型、提供方或端点变更时拒绝复用。"""
-    from config import EMBED_API_BASE, EMBED_PROVIDER, LLM_BASE_URL
+def _vector_profile(*, legacy=False):
+    """只保存来源指纹，内置模型随便携目录移动仍能复用。"""
+    import config
 
-    from config import MODEL_CACHE_DIR
+    endpoint = config.embedding_identity(legacy=legacy)
+    return _digest(json.dumps([config.EMBED_PROVIDER, config.EMBED_MODEL, endpoint]))
 
-    endpoint = (EMBED_API_BASE or LLM_BASE_URL) if EMBED_PROVIDER == "api" else str(MODEL_CACHE_DIR)
-    return _digest(json.dumps([EMBED_PROVIDER, EMBED_MODEL, endpoint]))
+
+def _upgrade_profiles(col, existing, current):
+    """只迁移与当前安装位置匹配的旧标记。逐批更新元数据，中断后可继续。"""
+    old = _vector_profile(legacy=True)
+    if old == current:
+        return
+    pending = [
+        (cid, meta)
+        for cid, meta in zip(existing["ids"], existing["metadatas"], strict=True)
+        if meta and meta.get("embedding_profile") == old
+    ]
+    for start in range(0, len(pending), 256):
+        batch = pending[start : start + 256]
+        progress.writing()
+        col.update(
+            ids=[cid for cid, _ in batch],
+            metadatas=[{"embedding_profile": current} for _ in batch],
+        )
+        for _, meta in batch:
+            meta["embedding_profile"] = current
 
 
 def _vectors(col, old, docs, metas):
@@ -573,6 +592,7 @@ class ChromaDocumentStore:
 
             existing = col.get(include=["metadatas"])
             profile_key = _vector_profile()
+            _upgrade_profiles(col, existing, profile_key)
             old_by_source = _source_inventory(existing, profile_key)
             # 写期间仍清空对外缓存，仅用本地引用复用上代分词；失败后重新读取持久层。
             previous = self._bm25_cache
@@ -839,8 +859,16 @@ class ChromaDocumentStore:
             )
             os.close(fd)
             tmp_path = Path(tmp_name)
-            with gzip.open(tmp_path, "wt", encoding="utf-8", compresslevel=6) as fh:
-                json.dump(payload, fh, ensure_ascii=False, separators=(",", ":"))
+            with gzip.open(tmp_path, "wt", encoding="utf-8", compresslevel=1) as fh:
+                # 限定序列化缓冲，避免每个词单独写入压缩流。
+                encoder = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"))
+                buffer = []
+                for part in encoder.iterencode(payload):
+                    buffer.append(part)
+                    if len(buffer) >= 8192:
+                        fh.write("".join(buffer))
+                        buffer.clear()
+                fh.write("".join(buffer))
             os.replace(tmp_path, path)
         except OSError as exc:
             record("index", "knowledge", exc=exc)
@@ -855,33 +883,43 @@ class ChromaDocumentStore:
         if previous is None:
             data = self._get_collection().get(include=["documents", "metadatas"])
             ids, docs, metas = data["ids"], data["documents"], data["metadatas"]
+            digests = [_digest(doc) for doc in docs]
             cached = self._load_bm25_tokenized()
         else:
             rows = {
-                cid: (doc, meta)
-                for cid, doc, meta in zip(
-                    previous["ids"], previous["docs"], previous["metas"], strict=True
+                cid: (doc, meta, digest)
+                for cid, doc, meta, digest in zip(
+                    previous["ids"],
+                    previous["docs"],
+                    previous["metas"],
+                    previous["digests"],
+                    strict=True,
                 )
             }
             for replacement in changes.values():
                 for cid, doc, meta in replacement:
-                    rows[cid] = (doc, meta)
+                    rows[cid] = (doc, meta, _digest(doc))
             ids = [
                 cid
-                for cid, (_, m) in rows.items()
+                for cid, (_, m, _) in rows.items()
                 if m["source"] not in changes
                 or m["chunk_index"] < len(changes[m["source"]])
             ]
             docs = [rows[cid][0] for cid in ids]
             metas = [rows[cid][1] for cid in ids]
+            digests = [rows[cid][2] for cid in ids]
             cached = previous["tokens"]
         tokens = {}
         tokenized_corpus = []
-        for doc in docs:
-            key = _digest(doc)
+        # 只信任上次内存快照，冷启动仍核验正文与磁盘分词。
+        for doc, key in zip(docs, digests, strict=True):
             words = tokens.get(key, cached.get(key))
-            if not isinstance(words, list) or not all(
-                isinstance(w, str) for w in words
+            if words is None or (
+                previous is None
+                and (
+                    not isinstance(words, list)
+                    or not all(isinstance(w, str) for w in words)
+                )
             ):
                 words = _tokenize(doc)
             tokens[key] = words
@@ -903,6 +941,7 @@ class ChromaDocumentStore:
             "metas": metas,
             "by_pos": by_pos,
             "idx_by_id": idx_by_id,
+            "digests": digests,
             "tokens": tokens,
             "tokenized_corpus": tokenized_corpus,
         }
